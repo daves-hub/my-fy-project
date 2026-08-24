@@ -1,0 +1,195 @@
+\chapter{Automated Verification of the Claims}
+\label{app:verify}
+
+This appendix documents the automated claim-checking suite referred to in
+Section~\ref{sec:claim-checks}. The suite is a single program,
+\texttt{code/verify\_claims.py}, which re-tests eighteen of the claims made in
+Chapters~\ref{ch:preliminaries} and~\ref{ch:results} directly by machine, and reports for each of
+them how many cases were examined and over exactly which range. It is separate from the
+property-based suite of Section~\ref{sec:validation}: that suite exercises the prototype on
+randomised sessions, whereas this one is organised claim by claim, checks the acceptance rule
+over \emph{every} signature predicate on a small token universe, and states the boundary of each
+check in the output.
+
+The suite is not a proof, and the report does not present it as one. Its status is set out in
+Section~\ref{sec:verify-limits} below, and the program prints the same qualifications when it
+runs.
+
+\section{The Two Kinds of Check}
+
+Every claim is checked in one of two ways, and the difference determines what may be concluded.
+
+\begin{description}
+  \item[Exhaustive.] Every case in an explicitly bounded finite range is enumerated. Within that
+        range the check is complete: any counterexample in the range would be found and printed.
+        Outside the range nothing whatever is checked. Since the theorems of
+        Chapter~\ref{ch:results} quantify over unbounded indices, gaps, session lengths and
+        signature predicates, an exhaustive check is evidence for the theorem on a finite
+        fragment of its domain, not a substitute for its proof.
+  \item[Randomised.] A fixed number of pseudo-random cases is drawn from a seeded generator, so
+        that a run is reproducible, and each is tested. A randomised check can refute a claim; it
+        cannot establish one. Passing means only that no counterexample occurred among the
+        sampled cases, and the sample sizes here are small---tens of sessions---so the
+        evidence they provide is correspondingly weak.
+\end{description}
+
+\section{The Finite Model of the Verifier}
+
+The claims about the acceptance rule are checked on a finite model in which the signature check
+is left abstract. A token is a pair $(n, r)$ with an index $n \in \{0,1,2,3\}$ and one of two
+values $r$, giving eight tokens; the signature check is any subset $\mathit{chk}$ of that
+universe, and all $2^{8} = 256$ subsets are enumerated. The acceptance rule and update of
+Definition~\ref{def:verifier} are transcribed as
+\[
+  \mathrm{Accept}(w, (n,r)) \;=\; (w < n) \;\wedge\; ((n,r) \in \mathit{chk}),
+  \qquad
+  \mathrm{step}(w, t) =
+  \begin{cases}
+    n, & \text{if } \mathrm{Accept}(w,t),\\
+    w, & \text{otherwise},
+  \end{cases}
+\]
+and a session is the left fold of $\mathrm{step}$ over the presented tokens, exactly as in
+Definition~\ref{def:session}. Marks range over $0$ to $4$ and sessions over all $4\,681$
+sequences of at most four tokens.
+
+Because \emph{every} check predicate on the universe is enumerated---including predicates that
+accept nothing, accept everything, or accept inconsistently across values of the same index ---
+the results for C1--C7 do not depend on Ed25519 or on any other signature scheme. What they do
+depend on is the size of the universe: they say nothing about indices beyond $3$, marks beyond
+$4$ or sessions longer than four tokens.
+
+The claims about the concrete scheme (C8--C14, C18) are checked against the prototype of
+Appendix~\ref{app:code}, that is, against the real SHA-512/256 ratchet and real Ed25519
+signatures. The two reduction claims C15 and C16 are checked in a toy model in which the ratchet
+is an invertible affine map on $\Z_{m}$---inversion has to be \emph{possible} for the reduction
+to be exercised at all---over every invertible ratchet on $\Z_{m}$ for
+$m \in \{7, 11, 16, 21\}$ and every depth $d \le 8$. What is being checked there is the algebraic
+identity $\mathcal{B} = \mathcal{A} \circ \mathrm{KDF}^{d-1}$, not the hardness of inverting
+SHA-512/256.
+
+\section{The Claims Checked}
+
+Table~\ref{tab:verify-claims} lists the eighteen claims, the corresponding result of the report,
+the method, and the number of cases examined in the run reported here. All eighteen passed:
+$34\,944\,763$ cases, no failures, in about one minute on the machine of
+Section~\ref{sec:experimental-design}. The raw table is written to
+\texttt{results/verify\_claims.csv}, whose \texttt{scope} column records the exact range of every
+check.
+
+\begin{table}[h!]
+\centering
+\caption{Claims checked by \texttt{verify\_claims.py}, with method and cases examined}
+\label{tab:verify-claims}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xllr@{}}
+\toprule
+Claim & Statement checked & Report & Method & Cases \\
+\midrule
+C1  & a token passing the check is accepted iff its index exceeds the mark
+    & Thm~\ref{thm:completeness} & exh. & $5\,120$ \\
+C2  & a valid token of index $w+d$ is accepted for every gap $d \ge 1$, with one check and no window
+    & Thm~\ref{thm:skip} & exh. & $1\,536$ \\
+C3  & the decision is the same from every mark below the index
+    & Thm~\ref{thm:gap} & exh. & $7\,168$ \\
+C4  & the mark never decreases, over a step and over a session, and increases strictly on acceptance
+    & Thm~\ref{thm:monotone} & exh. & $24\,320\,256$ \\
+C5  & equal marks give identical future behaviour; the mark is the initial one or a presented index
+    & Thm~\ref{thm:stateless} & exh. & $9\,723\,732$ \\
+C6  & an accepted token is rejected at every later presentation; $n \le w$ is always rejected
+    & Thm~\ref{thm:replay}, G2 & exh. & $534\,528$ \\
+C7  & after a jump from $w$ to $n$ every $k \le n$ is rejected for ever, and $n-w-1$ indices burn
+    & Thm~\ref{thm:burn} & exh. & $135\,490$ \\
+C8  & the ratchet composes forward: $S_{n+d} = \mathrm{KDF}^{d}(S_{n})$
+    & Lem~\ref{lem:ratchet-compose} & exh. & $56\,100$ \\
+C9  & iterating $\mathrm{Emit}$ reproduces the closed-form token stream, state and counter
+    & Lem~\ref{lem:unforgeable} & rand. & $8\,000$ \\
+C10 & a strictly increasing session above the mark is accepted in full, whatever the gaps
+    & G1, Thm~\ref{thm:skip} & rand. & $1\,458$ \\
+C11 & stale, tampered and wrongly signed tokens are rejected and do not move the mark
+    & G2, Thm~\ref{thm:replay} & rand. & $1\,440$ \\
+C12 & an accepted, never-emitted token carries a payload that was never signed
+    & Lem~\ref{lem:unforgeable} & rand. & $640$ \\
+C13 & the payload encoding is injective and of fixed length
+    & Lem~\ref{lem:payload-inj} & exh. & $817$ \\
+C14 & the three hash inputs are domain separated; ratchet and derivation differ
+    & A7, Lem~\ref{lem:drv-indep} & exh. & $1\,006$ \\
+C15 & $\mathcal{B} = \mathcal{A} \circ \mathrm{KDF}^{d-1}$ turns a $d$-step inverter into a one-step inverter
+    & Lem~\ref{lem:ratchet-onestep}, Thm~\ref{thm:forward-secrecy} & exh. & $70\,752$ \\
+C16 & recomputing a past derived value likewise yields a one-step inverter
+    & G4, Cor~\ref{cor:past-tokens} & exh. & $70\,752$ \\
+C17 & $q$ guesses hit an independent uniform target with probability $\le q/|C|$, exactly $1/|C|$ for $q=1$
+    & Lem~\ref{lem:drv-indep}, Thm~\ref{thm:no-advantage} & exh. & $5\,467$ \\
+C18 & a token is $104$ bytes and the verifier state $32+8$ bytes, whatever the index
+    & Sec.~\ref{sec:payload-results} & rand. & $501$ \\
+\midrule
+\multicolumn{4}{@{}l}{Total} & $34\,944\,763$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Three entries deserve a word on how they are set up, because the setup limits what they mean.
+
+\begin{itemize}
+  \item \textbf{C12} does not attempt a forgery. A forger is \emph{simulated} by signing a fresh
+        payload with the client's own signing key, and what is then checked is the extraction
+        step of Lemma~\ref{lem:unforgeable}: that a token accepted by the verifier and different
+        from every emitted token carries a payload outside the set the client ever signed. The
+        infeasibility of producing such a token \emph{without} the key is the EUF-CMA assumption
+        and is not tested.
+  \item \textbf{C15} and \textbf{C16} check the composition identity of the reductions in a model
+        where the ratchet is invertible by construction. They confirm that the reduction is
+        correctly stated---that the composed algorithm really does invert one step whenever the
+        given algorithm inverts $d$---and nothing about the difficulty of either task.
+  \item \textbf{C17} checks the counting bound behind the $q/2^{\lambda}$ estimate on value
+        spaces of size at most $16$, by enumerating all candidate sets and all targets. The step
+        from that bound to a statement about SHA-512/256 outputs rests on the random-oracle
+        idealisation, which is an assumption.
+\end{itemize}
+
+\section{What Is and Is Not Verified}
+\label{sec:verify-limits}
+
+\begin{itemize}
+  \item \textbf{Checked, exhaustively but on a bounded domain.} That the acceptance rule ``accept
+        if and only if the index exceeds the mark and the check succeeds'', with the update
+        ``jump the mark to the index'', is complete, accepts arbitrary gaps within the modelled
+        range, is independent of the gap, never lets the mark decrease, leaves the mark equal to
+        the initial mark or to an index actually presented, rejects every replay, and rejects for
+        ever every index at or below an accepted one, with exactly $d-1$ indices burned by a skip
+        of size $d$. This holds for all $256$ signature predicates of the model, so no property
+        of Ed25519 enters; but the model has four indices, five marks and sessions of at most
+        four tokens, and the checks say nothing beyond it. The proofs in
+        Chapter~\ref{ch:results} remain the reason to believe the unbounded statements; the
+        checks are a guard against error in them and in the prototype.
+  \item \textbf{Checked, by sampling.} That the prototype behaves as the model says on the
+        sampled sessions: the emission loop reproduces the closed-form token stream, sessions
+        with gaps up to $10^{6}$ are accepted in full, stale and tampered tokens are rejected
+        without moving the mark, and the token and verifier-state sizes are constant. Sample
+        sizes are in the tens of sessions and are stated with each claim.
+  \item \textbf{Not verified.} The cryptographic assumptions themselves---that Ed25519 is
+        EUF-CMA secure and that SHA-512/256 is one-way; the random-oracle idealisation used in
+        Lemma~\ref{lem:drv-indep} and Corollary~\ref{cor:past-tokens}; and the probabilistic
+        layer of the reductions, namely the advantage bookkeeping over the coins of the
+        experiments of Definitions~\ref{def:forge} and~\ref{def:goal-fs}. These are assumptions
+        or pen-and-paper arguments, and no amount of testing can supply them.
+  \item \textbf{Not verified, and worth repeating.} No check in this appendix has the force of a
+        proof. Every claim of the report that is quantified over unbounded parameters is
+        established, if at all, by the argument given where it is stated; the suite tests those
+        claims on a finite fragment and would have caught a false one only if the falsity shows
+        up inside the fragment.
+\end{itemize}
+
+\section{Reproducing the Check}
+
+\begin{lstlisting}[language=bash, caption={Running the claim-checking suite},
+                   label={lst:verify-run}]
+cd code
+python3 verify_claims.py          # prints the table above, exit status 0 on success
+python3 verify_claims.py --csv    # also writes ../results/verify_claims.csv
+\end{lstlisting}
+
+The only dependency is the \texttt{cryptography} package used by the prototype. The run is
+deterministic: the random seed is fixed at the head of the file, and the sample sizes and model
+bounds are module-level constants, so enlarging any range is a one-line change. A failing claim
+prints the first counterexamples found and the program exits with status~$1$.

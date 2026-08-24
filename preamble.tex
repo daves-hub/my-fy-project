@@ -23,8 +23,13 @@
 \usepackage{fancyhdr}
 \usepackage{enumitem}
 \usepackage{natbib}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,calc}
 \usepackage[hidelinks]{hyperref}
 \usepackage{microtype}
+\usepackage{xr}
 % \usepackage{fouriernc}
 
 \pagestyle{fancy}
@@ -34,7 +39,14 @@
 \fancyfoot[C]{}
 \setlength{\headheight}{14.5pt}
 
-\titleformat{\chapter}[display]{\bfseries\centering\Large}{\MakeUppercase{\chaptername\ \thechapter}}{1ex}{\MakeUppercase}
+\newif\ifinappendix
+\inappendixfalse
+\makeatletter
+\let\origappendix\appendix
+\renewcommand{\appendix}{\origappendix\global\inappendixtrue}
+\makeatother
+
+\titleformat{\chapter}[display]{\bfseries\centering\large}{\MakeUppercase{\ifinappendix\appendixname\else\chaptername\fi\ \thechapter}}{1ex}{\Large\MakeUppercase}
 \titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{1em}{}
 \titlespacing*{\chapter}{0pt}{0pt}{1.5\baselineskip}
 

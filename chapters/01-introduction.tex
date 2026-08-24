@@ -6,32 +6,76 @@ The rapid digitalization of critical services has made user authentication the p
 
 An \textbf{OTP} is a dynamically generated, cryptographic string of characters that remain valid for only a single transaction or login session, effectively neutralizing replay attacks. \textbf{Offline OTP generation and verification} refers to the ability of the authenticator client (e.g a mobile device) and a verifying server to execute this authentication lifecycle without requiring an active network connectivity, cellular data or mutual communication at the moment of login. This architecture relies heavily on \textbf{Mathematical Modeling}, utilizing deterministic cryptographic sequences where both independent parties can verify identity by solving identical or mathematically linked equations.
 
-Technologically, modern offline authentication is governed by internet standards established by the Internet Engineering Task Force (IETF), specifically the \textbf{Time-based One-Time Password (TOTP)} and \textbf{HMAC-based One-Time Password (HOTP)} algorithms. These standards define the generation and validation of OTPs based on time or counter values, ensuring that both the client and server can independently compute the same OTP without direct communication. Both of these industry standards are rooted in \text{Symmetric Key Cryptography}, requiring a shared secret seed to be permanently distributed and stored on both the client device and the server.
+Technologically, modern offline authentication is governed by internet standards established by the Internet Engineering Task Force (IETF), specifically the \textbf{HMAC-based One-Time Password (HOTP)} algorithm of RFC~4226 \citep{mraihi2005hotp} and the \textbf{Time-based One-Time Password (TOTP)} algorithm of RFC~6238 \citep{mraihi2011totp}. These standards define the generation and validation of OTPs based on time or counter values, ensuring that both the client and server can independently compute the same OTP without direct communication. Both of these industry standards are rooted in \textbf{Symmetric Key Cryptography}, requiring a shared secret seed to be permanently distributed and stored on both the client device and the server.
 
 Despite their widespread adoption, these symmetric, time-dependent models fall short in highly constrained environments, such as IoT devices, where computational resources are limited, and the risk of key compromise is high. In such scenarios, the reliance on a shared secret can introduce vulnerabilities, as the compromise of the secret on either side can lead to unauthorized access. Additionally, the time-based nature of TOTP can be problematic in environments where devices may not have synchronized clocks or may experience significant delays in communication.
 
-This study narrows down to the specific problem of authentication in completely disconnected, air-gapped, or clock-drift prone systems. By abandoning time-dependency and symmetric keys, this research focuses on the design and analysis of a \textbf{Stateless Cryptographic Sequence Model}. Under this proposed paradigm, the offline client uses asymmetric digital signatures to generate an OTP that serves as an intrinsic, mathematical proof of its own sequence index, allowing the server to perform non-interactive verification and secure state tracking without sharing a master secret.
+This study narrows down to the specific problem of authentication in completely disconnected, air-gapped, or clock-drift prone systems. It removes the clock and the \emph{shared} secret, and focuses on the design and analysis of a \textbf{stateless-verifier cryptographic sequence model}, referred to throughout as \textbf{Sequence-Proof Authentication (SPA)}. Under this proposed paradigm, the offline client uses asymmetric digital signatures---specifically Ed25519 \citep{bernstein2012high}---to generate an OTP that serves as an intrinsic, mathematical proof of its own sequence index, allowing the server to perform non-interactive verification and secure state tracking without sharing a master secret.
+
+Two points of terminology should be settled at the outset, because both are easily overstated.
+First, the word \emph{stateless} in this report always qualifies the \emph{verifier}: the server
+keeps no per-token record, no replay cache and no look-ahead buffer, only a public key and one
+integer. The client is unavoidably stateful---it must store its signing key, its ratchet state
+and its index, and it must update them at every code. Second, the design does not abandon
+symmetric mathematics. It abandons the \emph{shared} secret: authentication is carried by
+public-key signatures, while a standard one-way hash function (SHA-512/256, itself a symmetric
+primitive) is retained precisely because a one-way function is what makes destruction of past
+state possible. Ed25519 likewise uses SHA-512 internally. The contribution is therefore the
+combination---signature-carried sequence proofs verified against a high-water mark, plus a hash
+ratchet for forward secrecy---and not the invention of either primitive.
 
 \section{Problem Statement}
 
-Modern offline authentication standards are fundamentally limited by their reliance on rigid synchronization variables. In time-based (TOTP) systems, physical hardware clocks on mobile devices naturally drift over time or lose power, causing fatal temporal misalignment with the server clock and resulting in total lockout of legitimate users. In counter-based (HOTP) systems, desynchronization between client and server counters can similarly cause lockout or require manual recovery.
+Current offline authentication breaks in three specific ways.
 
-Furthermore, traditional symmetric OTP generators behave as passive calculators. If an end-user's device is physically or digitally compromised, a malicious actor can extract the pre-shared seed or harvest a buffer of valid, pre-generated codes. THis occurs because existing systems lack an automatic, client-side mechanism to securely destroy past states upon the generation of a new code.
+\begin{enumerate}
+  \item \textbf{Clock drift defeats TOTP.} RFC~6238 \citep{mraihi2011totp} derives the code from
+        the current time. If the authenticator's clock has drifted beyond the accepted number of
+        time steps, every code it produces is wrong, and the legitimate user is locked out until
+        an administrator resynchronises the account.
+  \item \textbf{Counter desynchronisation defeats HOTP.} RFC~4226 \citep{mraihi2005hotp} derives
+        the code from a counter that both sides must keep aligned. A user who generates $50$
+        codes without submitting them leaves the server $50$ steps behind; the server compensates
+        only within a fixed look-ahead window $W$ (typically $W \le 20$, sometimes as large as
+        $1000$). Beyond that window, authentication fails permanently without manual recovery.
+  \item \textbf{Neither standard offers forward secrecy.} Both are built on a seed shared with
+        the verifier. An attacker who extracts that seed from the device---or from the server
+       ---can recompute every code the user has ever produced and every code the user will ever
+        produce, because nothing in the construction destroys past state.
+\end{enumerate}
 
-To bridge these structural gaps, this project addresses the core challenge of executing non-interactive, out-of-order verification. There is a critical lack of a mathematical model \emph{\textbf{capable of allowing a completely offline server to securely validate an arbitrary ``future'' code}} (e.g., verifying index 50 when its record is at index 40) \emph{\textbf{without performing expensive linear loops or storing intermediate states}}. Consequently, this study designs a stateless model that leverages asymmetric math to verify sequence indices instantly, enforces a strict ``High-Water Mark'' constraint to burn bypassed states, and implements a client-side cryptographic ratchet to ensure absolute forward secrecy.
+This project addresses all three by removing the shared secret and the clock. The authenticator
+signs a message containing the exact index number; the verifier checks two things only: that the
+index exceeds the largest index it has already accepted, and that the signature is valid under
+the enrolled public key. There is no search loop, no window and no clock, and consequently no
+synchronisation failure mode.
 
+Formulated as a research gap, there is a lack of a mathematical model
+\emph{\textbf{allowing a completely offline verifier to validate an arbitrary ``future'' code}}
+(for example, index $50$ when its record stands at index $40$)
+\emph{\textbf{without performing a linear search or storing intermediate state}}, and to do so
+while guaranteeing that codes already produced cannot be reconstructed from a captured device.
+
+The design is not free. The verifier no longer searches, so its cost is constant, but the
+authenticator must transmit an explicit index and a signature: $104$ bytes instead of six digits.
+Constant verification latency is therefore bought with payload size and the loss of human
+readability, not with cheaper cryptography---a single Ed25519 verification is more expensive
+than a single HMAC evaluation, and the proposed scheme only wins once the sequence gap grows
+past a few dozen. In addition, any index that is generated and not submitted is burned
+permanently. Section~\ref{sec:objectives-scope-limits} and Chapter~\ref{ch:results} state
+these costs precisely.
 
 \section{Aim of the Study}
 
-The aim of the study is to design and analyze a mathematical model for an asymmetric, stateless cryptographic sequence to facilitate secure offline one-time password generation and verification without a shared secret key or clock frequency.
+The aim of the study is to design and analyse a mathematical model for an asymmetric cryptographic sequence with a stateless verifier, to facilitate secure offline one-time password generation and verification without a shared secret key and without a synchronised clock.
 
 \section{Objectives}
 
 To achieve the stated aim, the following objectives will be pursued:
 
 \begin{enumerate}
-    \item To \textbf{analyze} the synchronization vulnerabilities, computational overhead, and forward secrecy limitations of existing HOTP and TOTP symmetric limitations.
-    \item To \textbf{design} a stateless token transformation utilizing Edwards-curve Digital Signature Algorithm (specifically the Ed25519 primitive) that embeds cryptographically verifiable sequence indexes directly within the token payload.
+    \item To \textbf{analyze} the synchronization vulnerabilities, computational overhead, and forward secrecy limitations of existing HOTP and TOTP, the two shared-secret standards of RFC~4226 and RFC~6238.
+    \item To \textbf{design} a stateless-verifier token transformation utilizing Edwards-curve Digital Signature Algorithm (specifically the Ed25519 primitive) that embeds cryptographically verifiable sequence indexes directly within the token payload.
     \item To \textbf{implement} a decoupled software prototype consisting of an offline client-side ratchet generator and an offline server-side verification state machine utilizing High-Water Mark logic.
     \item To \textbf{evaluate} the performance of the proposed model based on computational verification latency, token payload overhead and resistance to sequence skip-ahead brute-force vectors.
 \end{enumerate}
@@ -49,32 +93,68 @@ To achieve the stated aim, the following objectives will be pursued:
 This study provides critical innovations across multiple domains:
 
 \begin{itemize}
-    \item \textbf{Academic Community}: It enriches the literature on lightweight public-key cryptography by offering an alternative framework for non-interactive state verification and exploring the novel application of cryptographic ratchets in stateless authentication.
+    \item \textbf{Academic Community}: It enriches the literature on lightweight public-key cryptography by offering an alternative framework for non-interactive state verification and exploring the application of cryptographic ratchets in authentication with a stateless verifier.
     \item \textbf{Industry Practitioners}: It offers a practical solution for secure offline authentication in resource-constrained environments, such as IoT devices, where traditional symmetric methods are impractical or insecure.
-    \item \textbf{End Users}: It completely eliminated the user frustration associated with ``Incorrect Code'' synchronization errors, offering a highly resilient authentication experience that never requires administrative manual resynchronization.
+    \item \textbf{End Users}: It removes the user frustration associated with ``Incorrect Code'' synchronization errors, offering a resilient authentication experience that never requires administrative manual resynchronization, at the cost of a code that must be scanned rather than typed.
 \end{itemize}
 
-\section{Scope of Study}
+\section{Scope, Limitations and Assumptions of the Study}
+\label{sec:objectives-scope-limits}
 
-The scope of this project is confined to the mathematical formulation, design and analysis of a stateless token sequence utilizing Elliptic Curve Cryptography (specifically Ed22519 primitive) to ensure compact digital signatures. The practical implementation will be strictly limited to a decoupled software simulation written in Python, to evaluate the core algorithmic logic and verification metrics. Physical hardware-level memory management and kernel-level storage deletion mechanics are outside the scope of this project; the client-side ratchet will be evaluated at the algorithmic logic layer.
-
-\section{Limitations of the Study}
+The scope of this project is confined to the mathematical formulation, design and analysis of a
+sequence-proof token verified against a high-water mark, using Ed25519 to obtain compact
+signatures. The implementation is a decoupled software simulation written in Python, used to
+evaluate the algorithmic logic and the verification metrics. Physical hardware-level memory
+management and kernel-level storage deletion mechanics are outside the scope of the
+implementation; they are, however, an explicit \emph{assumption} of the security analysis, and
+are stated as such below rather than passed over.
 
 \begin{itemize}
-    \item \textbf{Irreversible State Loss}: Because the client-side generator utilizes a destructive mathematical ratchet to preserve forward secrecy, if a user accidentally triggers a new code but fails to transmit it to the server, that specific sequence index is burned permanently, reducing the total available sequence pool.
-    \item \textbf{Storage and Deletion Integrity}: The security model operates on the absolute assumption that the underlying client operating system can execute atomic, non-volatile memory overwrites to completely eliminate past seed states, which can be limited by modern flash memory wear-leveling controllers.
-    \item \textbf{Payload Constraints}: Asymmetric digital signatures inherently generate longer output strings (hexadecimal blocks or complex tokens) compared to standard 6-digit symmetric codes, necessitating a high-density medium like a dynamic QR code for manual input translation.
+    \item \textbf{Irreversible state loss (usability warning).} Because the client destructively
+          updates its ratchet, generating a code and not submitting it permanently skips that
+          index: unlike HOTP, where the server can skip ahead within its window and the client
+          can be resynchronised, a bypassed index here can never be used again. The cost is not
+          hypothetical. A user who opens the authenticator by accident three times a day burns
+          roughly $1\,095$ indices per year; heavier accidental use scales linearly. The
+          consequence is not lockout---the index space is $2^{64}$---but it does mean that
+          the sequence a user actually consumes bears no relation to the number of successful
+          logins, and that any auditing based on index continuity is meaningless. To reduce
+          accidental loss, this study recommends and implements a \emph{pending-code buffer} on
+          the client (Section~\ref{sec:pending-buffer}): a code is displayed without advancing
+          the ratchet, and the ratchet is advanced only when the user confirms that the code was
+          used. The buffer must itself be handled securely, because while a code is pending the
+          state that produced it has not yet been destroyed.
+    \item \textbf{Hardware deletion assumption.} The forward-secrecy proof assumes that the
+          operating system can truly overwrite the previous ratchet state. Real flash storage
+          (SSD, eMMC, UFS) performs wear-levelling and copy-on-write remapping, so an
+          ``overwritten'' block may physically persist and be recoverable by an attacker with
+          chip-level access. The model is therefore secure against device capture only where the
+          platform provides secure, atomic erasure---for instance a secure enclave, a hardware
+          key store with monotonic counters, or a RAM-only state that is never committed to
+          flash. Where that guarantee is unavailable, forward secrecy degrades to whatever the
+          storage layer actually provides.
+    \item \textbf{Token size and human readability.} A token is $104$ bytes ($167$ Base32
+          characters), against six digits for HOTP and TOTP. This fits comfortably in a QR code
+          and in any Bluetooth or NFC exchange, but it cannot reasonably be typed by hand. The
+          design is therefore intended for camera-based or short-range transfer, not for manual
+          keying, and the constant-time verification result must be read together with this
+          payload cost.
+    \item \textbf{Single-verifier setting and prototype measurements.} The model assumes one
+          verifier per enrolment, and all latencies come from an interpreted single-threaded
+          prototype on one machine; the shapes of the curves, not the absolute microsecond
+          values, are the transferable result.
 \end{itemize}
 
 \section{Definition of Terms}
 \begin{itemize}
-    \item \textbf{Asymmetric Cryptography}: A system that uses a mathematically linked key pair — a private key (kept secret) for signing or decryption, and a public key (widely distributed) for verification or encryption.
+    \item \textbf{Asymmetric Cryptography}: A system that uses a mathematically linked key pair---a private key (kept secret) for signing or decryption, and a public key (widely distributed) for verification or encryption.
     \item \textbf{Symmetric Key Cryptography}: A system where a single shared secret (seed) is used by both parties to generate and verify cryptographic tokens.
     \item \textbf{One-Time Password (OTP)}: A value generated algorithmically that is valid for only a single authentication event or transaction and cannot be reused.
     \item \textbf{Time-based One-Time Password (TOTP)}: An OTP derived from a shared secret and the current time; both client and server compute the code independently using a synchronized clock.
     \item \textbf{HMAC-based One-Time Password (HOTP)}: An OTP derived from a shared secret and a monotonically increasing counter; verification requires the server to track or resynchronize the counter.
     \item \textbf{Shared Secret / Seed}: A confidential value provisioned to both client and server in symmetric schemes; compromise of this value breaks the security of all derived OTPs.
-    \item \textbf{Stateless (Verifier)}: A verification approach that stores minimal information (for example, only a high-water mark) rather than full per-token state, enabling scalability and simpler storage models.
+    \item \textbf{Stateless (Verifier)}: A verification approach in which the verifier stores no per-token history---only a public key and a high-water mark---so that a single number determines every future decision. The term qualifies the verifier only; the client remains stateful.
+    \item \textbf{Pending-Code Buffer}: A client-side mechanism that displays the next code without advancing the ratchet, so that an accidentally generated code does not burn its sequence index; the ratchet advances only when the code is confirmed as used.
     \item \textbf{Cryptographic Ratchet}: A one-way state update function applied by the client so that advancing to a new state makes prior states computationally unrecoverable, providing forward secrecy.
     \item \textbf{Digital Signature}: A cryptographic primitive that binds a message to a signer's private key, allowing any holder of the corresponding public key to verify message authenticity and integrity.
     \item \textbf{Ed25519}: A widely used, high-performance instance of the Edwards-curve Digital Signature Algorithm (EdDSA) built on Curve25519, offering fast signing and verification with strong security properties.

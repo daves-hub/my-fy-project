@@ -1,0 +1,137 @@
+\chapter{Conclusion}
+\label{ch:conclusion}
+
+\section{Summary of Contributions}
+
+This project set out to design and analyse a mathematical model for offline one-time password
+generation and verification that requires neither a shared secret nor a synchronised clock. The
+resulting model, \emph{Sequence-Proof Authentication} (SPA), replaces the \emph{shared} seed of
+HOTP \citep{mraihi2005hotp} and TOTP \citep{mraihi2011totp} by an Ed25519 key pair
+\citep{bernstein2012high}, binds the sequence index inside the signed payload, and reduces the
+verifier to a public key and a single natural number, the high-water mark. Two clarifications
+belong in the summary as much as in the introduction. It is the \emph{verifier} that is stateless:
+the client must store and advance its key, its ratchet state and its index. And the design
+discards the shared secret, not symmetric cryptography: the ratchet is an ordinary one-way hash
+(SHA-512/256), retained because one-wayness is exactly what destroys past state. Four
+contributions follow.
+
+\begin{enumerate}
+  \item \textbf{Analysis of the incumbent standards (Objective 1).} The synchronisation and
+        forward-secrecy behaviour of counter- and time-based schemes was expressed in a single
+        cost model (Section~\ref{sec:cost-model}), which makes the look-ahead search of HOTP,
+        $\Theta(\min(d,W))$ evaluations with a hard lockout beyond the window, directly comparable
+        with the proposed design.
+  \item \textbf{A stateless, index-binding token transformation (Objective 2).} The model of
+        Chapter~\ref{ch:preliminaries} and the protocol of Section~\ref{sec:protocol} were shown
+        to be complete (Theorem~\ref{thm:completeness}), to accept arbitrary skip-ahead at unit
+        cost (Theorem~\ref{thm:skip}), to authenticate the index itself
+        (Theorem~\ref{thm:authenticity}), to resist replay (Theorem~\ref{thm:replay}) and to burn
+        bypassed indices (Theorem~\ref{thm:burn}), while the verifier remains stateless in the
+        precise sense of Theorem~\ref{thm:stateless}.
+  \item \textbf{A decoupled prototype (Objective 3).} An offline authenticator with a destructive
+        ratchet, a pending-code buffer, and an independent offline verifier were implemented in
+        Python and validated by $13\,390$ property-based assertions over randomised sessions, with
+        no violation (Section~\ref{sec:validation-results}).
+  \item \textbf{A quantitative evaluation (Objective 4).} Verification latency was measured as
+        constant, $116.3$--$119.3\,\mu\text{s}$, for sequence gaps from $1$ to $10^{6}$, against a
+        linear $2.70\,\mu\text{s}$ per candidate for the counter-based baseline, which locks out
+        entirely beyond its window; token generation costs $39.7\,\mu\text{s}$, of which the
+        forward-secrecy ratchet accounts for $1.11\,\mu\text{s}$; the token occupies $104$ bytes
+        and the verifier stores $40$ non-secret bytes per user
+        (Sections~\ref{sec:payload-results}--\ref{sec:latency-results}). The comparison is not one
+        of raw speed: a single Ed25519 verification is some $37$ times more expensive than a
+        single HMAC evaluation, and the proposed verifier only becomes the cheaper of the two
+        beyond a gap of about $44$. What it offers below that point is a fixed, predictable cost
+        and the absence of any window past which legitimate codes are refused.
+\end{enumerate}
+
+Together these results answer the three research questions of Chapter~1: out-of-order verification
+without an iterative search is possible and inexpensive; a destructive ratchet makes past codes
+irreproducible even after full device capture, provided the device can genuinely erase them; and
+the price of both properties is a fixed payload of $104$ bytes---too long to type, so the token
+must be scanned---together with a fixed verification cost that is repaid whenever the
+desynchronisation gap exceeds about forty-four indices.
+
+\section{Limitations}
+
+\begin{enumerate}
+  \item \textbf{Irreversible burning of indices, and the usability trap it creates.} By
+        Theorem~\ref{thm:burn} a skip of size $d$ destroys $d-1$ sequence positions. Exhaustion of
+        the $2^{64}$ pool is not a practical concern, but the loss is: a code generated and not
+        submitted can never be used again, where HOTP would simply have skipped ahead within its
+        window or been resynchronised by an administrator. A user who opens the application by
+        accident three times a day burns about $1\,095$ indices a year, and index continuity
+        therefore carries no auditing meaning. The pending-code buffer of
+        Section~\ref{sec:pending-buffer} is the recommended mitigation---a code is displayed
+        without advancing the ratchet and the ratchet advances only on confirmation---but it
+        must itself be protected, since a pending code is one whose generating state has not yet
+        been destroyed.
+  \item \textbf{Erasure is assumed, not enforced---and the assumption is strong.} Assumption A6
+        requires the client to overwrite the previous ratchet state physically and atomically.
+        Commodity flash storage (SSD, eMMC, UFS) does not provide this: wear-levelling and
+        copy-on-write remapping can leave the old value readable on the medium long after the
+        logical overwrite. Forward secrecy in this model is therefore a guarantee about
+        \emph{computation}---nobody can \emph{recompute} a past state (Theorem
+        \ref{thm:forward-secrecy})---and holds against device capture only where the platform
+        offers genuine secure erasure, such as a secure enclave, a hardware key store, or
+        RAM-only state. Where it does not, the design should be read as offering no more forward
+        secrecy than the storage layer does. All other guarantees are unaffected.
+  \item \textbf{Payload size and human readability.} A $104$-byte token ($167$ Base32 characters)
+        cannot be transcribed by hand; deployment presupposes a QR code, NFC or Bluetooth. This is
+        also the mechanism behind the constant verification latency, and not a separate cost: the
+        verifier is fast at any gap because the client tells it the index, which is precisely why
+        the token is large. The trade is verification speed and predictability against payload
+        size and human readability.
+  \item \textbf{Prototype-level measurements.} All latencies were obtained from a single-threaded
+        interpreted implementation on one x86-64 machine. The shapes of the curves and the ratios
+        between schemes are implementation-independent, but the absolute values are not
+        representative of an optimised embedded target.
+  \item \textbf{The proofs are analytical; the automated checks are tests, not proofs.}
+        Eighteen claims---the acceptance rule and its functional consequences (completeness,
+        skip-ahead, monotonicity, statelessness, replay resistance and burning), goals G1 and G2,
+        and the deterministic core of the three security lemmas (the faithfulness of the
+        simulator, the extraction of the forgery, the reduction from $d$ ratchet steps to one,
+        domain separation and the guessing bound)---are re-checked automatically by
+        \texttt{verify\_claims.py} over $34.9$ million cases, exhaustively on a finite model of
+        the verifier that enumerates every signature predicate, and by sampling elsewhere
+        (Section~\ref{sec:claim-checks}, Appendix~\ref{app:verify}). Because those ranges are
+        bounded, the checks corroborate the theorems on a finite fragment of their domain and do
+        not establish the unbounded statements, which rest on the proofs as given. What remains
+        pen-and-paper is the probabilistic layer of Lemma~\ref{lem:unforgeable},
+        Lemma~\ref{lem:ratchet-onestep} and Lemma~\ref{lem:drv-indep}: the advantage bookkeeping
+        over the coins of the experiments, the hardness assumptions of
+        Section~\ref{sec:primitives} themselves, and, for
+        Lemma~\ref{lem:drv-indep} and Corollary~\ref{cor:past-tokens}, the random-oracle
+        idealisation of the hash function.
+  \item \textbf{Single-verifier setting.} The model assumes one verifier per enrolment; several
+        independent verifiers would each hold their own mark and could therefore accept the same
+        token once each.
+\end{enumerate}
+
+\section{Future Work}
+\label{sec:future-work}
+
+\begin{enumerate}
+  \item \textbf{Multi-verifier and threshold deployments.} Extending the high-water mark to a
+        replicated setting, in which several offline verifiers eventually reconcile their marks
+        without reintroducing an online channel, is the most immediate practical extension.
+  \item \textbf{Key-evolving signatures.} Replacing the long-term Ed25519 key by a forward-secure
+        signature scheme in the style of \citet{bellare1999forward} would extend forward secrecy
+        from the token stream to the signing key itself, so that device capture would not permit
+        the generation of future tokens either.
+  \item \textbf{Embedded evaluation.} Porting the prototype to a constrained microcontroller and
+        measuring energy as well as latency would test the claim that the design suits IoT
+        deployments, where the $104$-byte payload and one signature verification must be weighed
+        against the removal of the shared secret.
+  \item \textbf{Mechanised cryptographic proofs.} The functional core and the deterministic core
+        of the reductions are at present only tested on bounded ranges
+        (Section~\ref{sec:claim-checks}); the natural next step is to prove them, and then the
+        probabilistic layer of
+        Lemmas~\ref{lem:unforgeable}, \ref{lem:ratchet-onestep} and~\ref{lem:drv-indep} in a
+        cryptographic proof framework supporting game hopping, or to model the protocol in a
+        symbolic protocol verifier, which would raise the security argument itself from
+        analytical to mechanically verified end to end.
+  \item \textbf{Payload compression.} Investigating shorter index proofs---for example
+        aggregate or truncated signatures, or schemes over smaller groups at a comparable security
+        level---would reduce the main practical cost identified by this study.
+\end{enumerate}

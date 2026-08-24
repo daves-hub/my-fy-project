@@ -1,0 +1,558 @@
+\chapter{Preliminaries and Formal Model}
+\label{ch:preliminaries}
+
+This chapter fixes the notation, the cryptographic assumptions and the formal objects that the
+remainder of the report manipulates. The proposed scheme is referred to throughout as
+\textbf{SPA} (\emph{Sequence-Proof Authentication}); the qualifier \emph{stateless} is reserved
+for its verifier, which stores one integer and no history, since the client is necessarily
+stateful. Section~\ref{sec:notation}
+introduces the notation, Section~\ref{sec:primitives} recalls the primitives and the precise
+security assumptions placed on them, Section~\ref{sec:objects} defines the objects of the model
+(states, tokens, verifier state) and assembles them into a scheme,
+Section~\ref{sec:threat} states the system and threat model,
+Section~\ref{sec:goals} states the four goals---completeness, monotone freshness,
+unforgeability and forward secrecy under device capture---that the remainder of the report is
+required to establish, Section~\ref{sec:prelim-lemmas} collects the elementary lemmas that are
+used repeatedly in Chapter~\ref{ch:results}, and Section~\ref{sec:security-lemmas} proves the
+three reduction lemmas on which the security of the scheme rests: that a forged token yields an
+existential forgery against the signature scheme, that undoing a ratchet step yields a preimage of
+the hash function, and that the value published in a token reveals nothing about the state the
+client retains. Section~\ref{sec:prelim-roadmap} tabulates which later result discharges which
+goal, and under which assumptions.
+
+\section{Notation}
+\label{sec:notation}
+
+Table~\ref{tab:notation} summarises the symbols used in the report. Bit strings are elements of
+$\{0,1\}^{*}$, concatenation is written $\|$, and $\langle n\rangle_{8}$ denotes the encoding of
+the integer $n$ as eight bytes in big-endian order. For a function $f$ and $k \in \N$, $f^{k}$
+denotes the $k$-fold composition of $f$ with itself, with $f^{0} = \mathrm{id}$. The set of
+sequence indices is $\N = \{0,1,2,\dots\}$; index $0$ is reserved for the initial (unused) state.
+
+\begin{table}[h!]
+\centering
+\caption{Notation used throughout the report}
+\label{tab:notation}
+\begin{tabular}{ll}
+\toprule
+Symbol & Meaning \\
+\midrule
+$H$ & Cryptographic hash function (SHA-512/256 in the prototype) \\
+$\mathrm{KDF}$ & Ratchet step, $\mathrm{KDF}(S) = H(D_{r}\,\|\,S)$ \\
+$\mathrm{DRV}$ & Index-value derivation, $\mathrm{DRV}(S) = H(D_{d}\,\|\,S)$ \\
+$D_{r}, D_{d}, D_{p}$ & Domain-separation constants for ratchet, derivation, payload \\
+$S_{n}$ & Client ratchet state at sequence index $n$ \\
+$r_{n}$ & Derived value carried by the token of index $n$, $r_{n} = \mathrm{DRV}(S_{n-1})$ \\
+$(sk, pk)$ & Long-term Ed25519 signing / verification key pair \\
+$P(n, r)$ & Payload encoding, $P(n,r) = D_{p}\,\|\,\langle n\rangle_{8}\,\|\,r$ \\
+$\sigma_{n}$ & Signature $\mathrm{Sign}(sk, P(n, r_{n}))$ \\
+$\tau_{n}$ & Token $(n, r_{n}, \sigma_{n})$ \\
+$w$ & High-water mark stored by the verifier \\
+$d$ & Sequence gap, $d = n - w$ \\
+$W$ & Look-ahead window of a counter-based (HOTP) verifier \\
+$\lambda$ & Security parameter (bit length of hash and curve group order) \\
+$\varepsilon$ & Advantage of an adversary in a security experiment \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Cryptographic Primitives and Assumptions}
+\label{sec:primitives}
+
+\begin{definition}[Hash function and one-wayness]
+\label{def:hash}
+A hash function is a deterministic, efficiently computable map
+$H : \{0,1\}^{*} \to \{0,1\}^{\lambda}$. $H$ is \emph{one-way} if for every probabilistic
+polynomial-time algorithm $\mathcal{A}$ the probability
+\[
+  \Pr\big[\, x \xleftarrow{\$} \{0,1\}^{\lambda},\; x' \gets \mathcal{A}(H(x)) \;:\; H(x') = H(x) \,\big]
+\]
+is negligible in $\lambda$. $H$ is \emph{collision resistant} if no efficient algorithm outputs
+$x_{1} \neq x_{2}$ with $H(x_{1}) = H(x_{2})$ except with negligible probability.
+\end{definition}
+
+\begin{definition}[Ratchet]
+\label{def:ratchet}
+Following the key-derivation practice formalised by \citet{krawczyk2010hkdf}, a \emph{ratchet}
+is a map $\mathrm{KDF} : \{0,1\}^{\lambda} \to \{0,1\}^{\lambda}$ that is
+efficiently computable and one-way. The state sequence generated from a seed
+$S_{0} \xleftarrow{\$} \{0,1\}^{\lambda}$ is $S_{n} = \mathrm{KDF}^{n}(S_{0})$.
+\end{definition}
+
+\begin{definition}[Digital signature scheme]
+\label{def:sig}
+A digital signature scheme is a triple of algorithms
+$\Sigma = (\mathrm{Gen}, \mathrm{Sign}, \mathrm{Verify})$ such that $\mathrm{Gen}(1^{\lambda})$
+outputs a key pair $(sk, pk)$, $\mathrm{Sign}(sk, m)$ outputs a signature $\sigma$, and
+$\mathrm{Verify}(pk, m, \sigma) \in \{0,1\}$. The scheme is \emph{correct} if
+\[
+  \mathrm{Verify}\big(pk,\, m,\, \mathrm{Sign}(sk, m)\big) = 1
+  \qquad \text{for all } m \text{ and all } (sk,pk) \text{ output by } \mathrm{Gen}.
+\]
+\end{definition}
+
+\begin{definition}[Existential unforgeability, EUF-CMA]
+\label{def:eufcma}
+$\Sigma$ is \emph{existentially unforgeable under chosen-message attack}
+\citep{goldwasser1988digital} if for every efficient
+adversary $\mathcal{A}$ with access to a signing oracle $\mathrm{Sign}(sk,\cdot)$, the probability
+that $\mathcal{A}$ outputs a pair $(m^{*}, \sigma^{*})$ with
+$\mathrm{Verify}(pk, m^{*}, \sigma^{*}) = 1$ and $m^{*}$ never queried to the oracle is
+negligible in $\lambda$.
+\end{definition}
+
+\begin{definition}[Deterministic uniqueness]
+\label{def:unique}
+$\Sigma$ has \emph{unique signatures} if for every message $m$ there is exactly one $\sigma$ with
+$\mathrm{Verify}(pk, m, \sigma) = 1$, namely $\sigma = \mathrm{Sign}(sk, m)$.
+\end{definition}
+
+Ed25519 \citep{bernstein2012high, josefsson2017eddsa} is deterministic: the per-signature nonce is derived from the
+private key and the message, so a signer never produces two different signatures for the same
+message. Definition~\ref{def:unique} is the idealisation of that behaviour used in the
+brute-force analysis of Section~\ref{sec:bruteforce-results}; all other results rely only on
+Definitions~\ref{def:sig} and~\ref{def:eufcma}.
+
+\begin{definition}[Injective encoding]
+\label{def:inj}
+An encoding $P : \N \times \{0,1\}^{\lambda} \to \{0,1\}^{*}$ is \emph{injective} if
+$P(n, r) = P(n', r')$ implies $n = n'$ and $r = r'$.
+\end{definition}
+
+\section{Objects of the Model}
+\label{sec:objects}
+
+\begin{definition}[Authenticator state]
+\label{def:client-state}
+The state of the authenticator (client) after emitting $n$ tokens is the triple
+$(sk, S_{n}, n)$, where $sk$ is the long-term signing key, $S_{n}$ is the current ratchet state
+and $n$ is the index of the last emitted token. No earlier state is retained.
+\end{definition}
+
+\begin{definition}[Token]
+\label{def:token}
+The token of index $n \ge 1$ is the triple
+\[
+  \tau_{n} \;=\; \big(n,\; r_{n},\; \sigma_{n}\big),
+  \qquad
+  r_{n} = \mathrm{DRV}(S_{n-1}),
+  \qquad
+  \sigma_{n} = \mathrm{Sign}\big(sk,\, P(n, r_{n})\big).
+\]
+\end{definition}
+
+Because $r_{n}$ is derived from the ratchet state that the client destroys immediately after
+signing, the token is simultaneously (i) a signed assertion of its own sequence position and
+(ii) a value that the client itself can no longer reproduce.
+
+\begin{definition}[Verifier state and acceptance]
+\label{def:verifier}
+The verifier stores the pair $(pk, w)$ with $w \in \N$ initialised to $0$. Given a token
+$\tau = (n, r, \sigma)$ it computes the predicate
+\begin{equation}\label{eq:accept}
+  \mathrm{Accept}\big(pk, w, \tau\big)
+  \;=\;
+  \big[\, n > w \,\big] \;\wedge\; \mathrm{Verify}\big(pk,\, P(n, r),\, \sigma\big),
+\end{equation}
+and updates its state by
+\begin{equation}\label{eq:update}
+  w' \;=\;
+  \begin{cases}
+    n, & \text{if } \mathrm{Accept}(pk, w, \tau) = 1,\\[2pt]
+    w, & \text{otherwise.}
+  \end{cases}
+\end{equation}
+\end{definition}
+
+Equations~\eqref{eq:accept} and~\eqref{eq:update} constitute the entire verification logic: one
+integer comparison, one signature verification, and one assignment.
+
+\begin{definition}[Session]
+\label{def:session}
+A \emph{session} is a finite sequence of presented tokens $\tau^{(1)}, \dots, \tau^{(k)}$
+processed in order by~\eqref{eq:accept}--\eqref{eq:update}, starting from a mark $w_{0}$. Its
+\emph{accepted log} $L$ is the list of indices accepted during processing, and its final mark is
+denoted $\mathrm{Run}(pk, w_{0}, \tau^{(1)} \cdots \tau^{(k)})$.
+\end{definition}
+
+Definitions~\ref{def:client-state}--\ref{def:session} describe the objects one at a time;
+Definition~\ref{def:scheme} assembles them into a single syntactic object, so that the security
+goals of Section~\ref{sec:goals} can be stated as properties of a scheme rather than of a
+collection of formulas.
+
+\begin{definition}[Sequence-Proof Authentication scheme]
+\label{def:scheme}
+$\mathrm{SPA} = (\mathrm{Setup}, \mathrm{Emit}, \mathrm{Vf})$ is the triple of algorithms
+\begin{itemize}
+  \item $\mathrm{Setup}(1^{\lambda})$ draws $(sk,pk) \gets \mathrm{Gen}(1^{\lambda})$ and
+        $S_{0} \xleftarrow{\$} \{0,1\}^{\lambda}$, and outputs the client state $(sk, S_{0}, 0)$
+        and the verifier state $(pk, 0)$.
+  \item $\mathrm{Emit}(sk, S_{n-1}, n-1)$ computes $r_{n} = \mathrm{DRV}(S_{n-1})$ and
+        $\sigma_{n} = \mathrm{Sign}\big(sk, P(n, r_{n})\big)$, and outputs the token
+        $\tau_{n} = (n, r_{n}, \sigma_{n})$ together with the new client state
+        $(sk, S_{n}, n)$, where $S_{n} = \mathrm{KDF}(S_{n-1})$.
+  \item $\mathrm{Vf}\big((pk, w), \tau\big)$ outputs the bit
+        $b = \mathrm{Accept}(pk, w, \tau)$ of~\eqref{eq:accept} together with the new verifier
+        state $(pk, w')$ given by~\eqref{eq:update}.
+\end{itemize}
+$\mathrm{Emit}$ overwrites its input state, so the client never holds two states at once, and
+$\mathrm{Vf}$ reads and writes nothing beyond the pair $(pk, w)$.
+\end{definition}
+
+\begin{remark}[Where the burden of state lies]
+\label{rem:state-split}
+The verifier's persistent state is $(pk, w)$: a $32$-byte public key and one integer, neither of
+which is secret. The client's persistent state is $(sk, S_{n}, n)$, all of which is secret and all
+of which must survive across authentications. The scheme is therefore stateless only on the side
+that stores no secret; the asymmetry is deliberate, and it is what makes the verifier replicable
+and its compromise harmless (assumption A2).
+\end{remark}
+
+\section{System and Threat Model}
+\label{sec:threat}
+
+The system consists of an offline authenticator, an offline verifier, and a one-time
+provisioning channel. The following assumptions are made explicit because every result of
+Chapter~\ref{ch:results} is relative to them.
+
+\begin{enumerate}[label=\textbf{A\arabic*.}]
+  \item \textbf{Enrolment integrity.} The public key $pk$ is transferred to the verifier once, over
+        an authenticated out-of-band channel (for example a QR code displayed during registration).
+        Confidentiality of $pk$ is not required.
+  \item \textbf{No shared secret.} The verifier never holds $sk$, $S_{0}$ or any value derived
+        from them; consequently a compromise of the verifier cannot yield valid future tokens.
+  \item \textbf{No connectivity and no common clock.} Neither party can communicate at
+        authentication time, and no assumption is made about clock synchronisation or drift.
+  \item \textbf{Primitive security.} $H$ satisfies Definition~\ref{def:hash} and $\Sigma$ satisfies
+        Definition~\ref{def:eufcma}; the analysis of Section~\ref{sec:bruteforce-results}
+        additionally uses Definition~\ref{def:unique}. Concretely, $H$ is instantiated with
+        SHA-512/256, the $256$-bit truncation of SHA-512 standardised in FIPS~180-4
+        \citep{nist_fips_180_4}, and $\Sigma$ with Ed25519 \citep{bernstein2012high,
+        josefsson2017eddsa}, whose own internal hash is SHA-512. The scheme therefore replaces the
+        \emph{shared} secret of HOTP and TOTP by public-key signatures, but it does not dispense
+        with symmetric mathematics: the ratchet is a hash function, and it is precisely its
+        one-wayness that destroys past state.
+  \item \textbf{Adversarial power.} The adversary observes every token in transit, may replay,
+        reorder, drop or modify tokens, and may submit arbitrary tokens of its own choice,
+        including tokens carrying arbitrarily large indices. It does not hold $sk$.
+  \item \textbf{Secure erasure.} When the client advances the ratchet, the previous state is
+        \emph{physically} destroyed: the write is atomic and no copy of the old value survives in
+        storage. This is an assumption, not a consequence of the design, and it is the strongest
+        one made in this report. Flash media (SSD, eMMC, UFS) implement wear-levelling and
+        copy-on-write remapping, so a logical overwrite need not erase the physical page that
+        held the old state; a laboratory attacker with chip-level access may therefore recover a
+        state the model considers destroyed. Every forward-secrecy statement below
+        (Theorem~\ref{thm:forward-secrecy}, Corollary~\ref{cor:past-tokens}) is conditional on
+        A6, and A6 is realistic only on platforms offering genuine secure erasure---a secure
+        enclave, a hardware key store, or state held in volatile memory only. Where A6 fails, the
+        remaining guarantees (completeness, unforgeability, replay resistance, burning) are
+        unaffected, since none of them depends on erasure.
+  \item \textbf{Domain separation.} The two uses of $H$ are separated by the fixed, distinct
+        prefixes $D_{r} \neq D_{d}$ of equal length, so that no input to $\mathrm{KDF}$ is ever an
+        input to $\mathrm{DRV}$. Where a result requires that the published value
+        $r_{n} = \mathrm{DRV}(S_{n-1})$ leak nothing about the retained state
+        $S_{n} = \mathrm{KDF}(S_{n-1})$---Lemma~\ref{lem:drv-indep} and
+        Corollary~\ref{cor:past-tokens}---$H$ is modelled as a random oracle; this is stated
+        explicitly at each use and is not needed for Lemmas~\ref{lem:unforgeable}
+        and~\ref{lem:ratchet-onestep}, which hold in the standard model.
+\end{enumerate}
+
+\section{Security Goals}
+\label{sec:goals}
+
+The assumptions of Section~\ref{sec:threat} say what the adversary may do; this section says what
+the scheme must achieve, so that each theorem of Chapter~\ref{ch:results} can be read as
+discharging a stated goal rather than as an isolated observation. Four goals are formulated, the
+first functional and the remaining three adversarial.
+
+\begin{definition}[G1: completeness]
+\label{def:goal-complete}
+For every $\lambda$, every output $\big((sk, S_{0}, 0), (pk, 0)\big)$ of $\mathrm{Setup}(1^{\lambda})$
+and every strictly increasing sequence of indices $n_{1} < n_{2} < \cdots < n_{k}$, presenting the
+honest tokens $\tau_{n_{1}}, \dots, \tau_{n_{k}}$ in that order to a verifier started at $w = 0$
+makes $\mathrm{Vf}$ output $b = 1$ every time. No bound is placed on the gaps $n_{j+1} - n_{j}$.
+\end{definition}
+
+\begin{definition}[G2: monotone freshness]
+\label{def:goal-fresh}
+For every reachable verifier state $(pk, w)$ and every token $\tau = (n, r, \sigma)$ with
+$n \le w$, $\mathrm{Vf}\big((pk,w), \tau\big)$ outputs $b = 0$, whatever the values of $r$ and
+$\sigma$. In particular a token that has already been accepted is never accepted again.
+\end{definition}
+
+\begin{definition}[G3: unforgeability]
+\label{def:goal-unforge}
+For every efficient adversary $\mathcal{A}$, the advantage
+$\mathrm{Adv}^{\mathrm{Forge}}_{\mathrm{SPA}}(\mathcal{A})$ of Definition~\ref{def:forge} is
+negligible in $\lambda$; that is, no efficient adversary produces a token the verifier accepts
+other than one the authenticator itself emitted.
+\end{definition}
+
+\begin{definition}[G4: forward secrecy under device capture, $\mathrm{FS}^{\mathrm{SPA}}$]
+\label{def:goal-fs}
+Run $\mathrm{Setup}(1^{\lambda})$ to obtain the client state $(sk, S_{0}, 0)$ and the verifier
+state $(pk, 0)$. The adversary $\mathcal{A}$ chooses an index $n$, receives the tokens
+$\tau_{1}, \dots, \tau_{n}$, and is then given the whole client state $(sk, S_{n}, n)$; that is,
+the device is captured. It wins if it outputs a pair $(k, r)$ such that $1 \le k \le n$ and
+$r = r_{k}$, for an index $k$ whose token it never received. Its
+advantage is
+\[
+  \mathrm{Adv}^{\mathrm{FS}}_{\mathrm{SPA}}(\mathcal{A}) \;=\; \Pr[\mathcal{A}\ \text{wins}].
+\]
+The goal is that this advantage be negligible, \emph{conditional on assumption A6}: the experiment
+grants the adversary the current state only, and models erasure of $S_{0}, \dots, S_{n-1}$ as
+complete.
+\end{definition}
+
+Goal G4 deliberately concerns \emph{past} tokens and not future ones. Because the signing key does
+not evolve, an adversary holding $sk$ can sign payloads of its choice and hence produce tokens for
+indices beyond $w$; forward secrecy here protects the values $r_{k}$ that were consumed before the
+capture, and revocation of $pk$ at the verifier is the only defence against a captured device
+going forward. Section~\ref{sec:security-lemmas} supplies the two reductions that discharge G3 and
+G4; G1 and G2 are discharged in Chapter~\ref{ch:results} directly from~\eqref{eq:accept}
+and~\eqref{eq:update}, and are additionally re-checked by machine on a finite model of the
+verifier (Appendix~\ref{app:verify}), which is evidence for them rather than a second proof.
+
+\section{Elementary Lemmas}
+\label{sec:prelim-lemmas}
+
+\begin{lemma}[Forward composition of the ratchet]
+\label{lem:ratchet-compose}
+For all $n, d \in \N$, $S_{n+d} = \mathrm{KDF}^{d}(S_{n})$. In particular the client can always
+continue the sequence from its current state, and never needs a past state.
+\end{lemma}
+
+\begin{proof}
+By definition $S_{m} = \mathrm{KDF}^{m}(S_{0})$, and $\mathrm{KDF}^{n+d} = \mathrm{KDF}^{d} \circ \mathrm{KDF}^{n}$
+because composition of a function with itself is associative. Applying both sides to $S_{0}$
+gives $S_{n+d} = \mathrm{KDF}^{d}(S_{n})$.
+\end{proof}
+
+\begin{lemma}[Payload injectivity]
+\label{lem:payload-inj}
+The encoding $P(n, r) = D_{p} \,\|\, \langle n \rangle_{8} \,\|\, r$ used in
+Definition~\ref{def:token} is injective, provided $r$ has fixed length $\lambda/8$ bytes and
+$n < 2^{64}$.
+\end{lemma}
+
+\begin{proof}
+All three fields have fixed, publicly known lengths, so the byte string $P(n,r)$ can be parsed
+uniquely into $(D_{p}, \langle n\rangle_{8}, r)$. Since $\langle \cdot \rangle_{8}$ is injective on
+$\{0, \dots, 2^{64}-1\}$, equality of encodings forces equality of both components.
+\end{proof}
+
+\begin{lemma}[Uniqueness of the accepting signature]
+\label{lem:unique-accept}
+If $\Sigma$ has unique signatures (Definition~\ref{def:unique}) then for every message $m$ the set
+$V_{pk}(m) = \{\sigma : \mathrm{Verify}(pk, m, \sigma) = 1\}$ satisfies $|V_{pk}(m)| = 1$.
+\end{lemma}
+
+\begin{proof}
+Correctness (Definition~\ref{def:sig}) gives $\mathrm{Sign}(sk,m) \in V_{pk}(m)$, so the set is
+non-empty; Definition~\ref{def:unique} states that every element of $V_{pk}(m)$ equals
+$\mathrm{Sign}(sk,m)$, so the set is a singleton.
+\end{proof}
+
+These three lemmas are purely structural: they record facts about the encoding and the ratchet,
+not security guarantees. The two lemmas of the next section supply the security content.
+
+\section{Two Security Lemmas}
+\label{sec:security-lemmas}
+
+The acceptance rule~\eqref{eq:accept} is a definition, and no theorem about it can by itself rule
+out an attacker. What has to be shown is that the two ways of defeating the rule---producing a
+signature the client never produced, and reconstructing a ratchet state the client has destroyed
+--- are as hard as breaking the underlying primitives. Both statements are proved here by
+explicit reductions; the results of Chapter~\ref{ch:results} then invoke them.
+
+\subsection{Lemma 1: Forging a Token Means Forging a Signature}
+
+The adversary is given the public key and sees the honest token stream; it wins if it produces a
+token that the verifier accepts and that the client never emitted. Definition~\ref{def:forge}
+makes this precise.
+
+\begin{definition}[Token-forgery experiment $\mathrm{Forge}^{\mathrm{SPA}}$]
+\label{def:forge}
+Let $(sk, pk) \gets \mathrm{Gen}(1^{\lambda})$ and $S_{0} \xleftarrow{\$} \{0,1\}^{\lambda}$, and
+let the adversary $\mathcal{A}$ be given $pk$ and oracle access to the authenticator: the $i$-th
+query returns the honest token $\tau_{i} = (i, r_{i}, \sigma_{i})$ of
+Definition~\ref{def:token}. Let $Q$ be the set of indices returned. The adversary outputs a
+token $\tau^{*} = (n^{*}, r^{*}, \sigma^{*})$ and wins if
+\[
+  \mathrm{Verify}\big(pk,\, P(n^{*}, r^{*}),\, \sigma^{*}\big) = 1
+  \qquad\text{and}\qquad
+  (n^{*}, r^{*}) \neq (i, r_{i}) \ \text{ for every } i \in Q .
+\]
+Its advantage is $\mathrm{Adv}^{\mathrm{Forge}}_{\mathrm{SPA}}(\mathcal{A}) =
+\Pr[\mathcal{A} \text{ wins}]$. In particular a token carrying an index $n^{*} \notin Q$---a
+``fresh'' index, which is exactly what the high-water-mark rule invites an attacker to try ---
+is a win.
+\end{definition}
+
+\begin{lemma}[Unforgeability of sequence proofs]
+\label{lem:unforgeable}
+Let $\mathcal{A}$ be an adversary in the experiment of Definition~\ref{def:forge} that makes at
+most $q$ token queries and runs in time $t$. Then there is an adversary $\mathcal{B}$ against the
+EUF-CMA security of $\Sigma$ (Definition~\ref{def:eufcma}) that makes at most $q$ signing queries,
+runs in time $t + q\,(2T_{H} + T_{P}) + O(1)$, and satisfies
+\[
+  \mathrm{Adv}^{\mathrm{Forge}}_{\mathrm{SPA}}(\mathcal{A})
+  \;\le\;
+  \mathrm{Adv}^{\mathrm{EUF\text{-}CMA}}_{\Sigma}(\mathcal{B}),
+\]
+where $T_{H}$ and $T_{P}$ are the costs of one hash evaluation and one payload encoding. Hence if
+$\Sigma$ is existentially unforgeable, no efficient adversary produces a token that the verifier
+accepts and the client never emitted---in particular, none with a fresh index.
+\end{lemma}
+
+\begin{proof}
+$\mathcal{B}$ receives a public key $pk$ from its EUF-CMA challenger and a signing oracle
+$\mathrm{Sign}(sk, \cdot)$; it does not know $sk$. It samples a ratchet seed
+$S_{0} \xleftarrow{\$} \{0,1\}^{\lambda}$ itself, sets $i \gets 0$, and runs $\mathcal{A}(pk)$.
+
+\emph{Simulation of the authenticator.} On a token query, $\mathcal{B}$ sets $i \gets i+1$,
+computes $r_{i} = \mathrm{DRV}(S_{i-1})$, submits the message $P(i, r_{i})$ to its signing oracle,
+receives $\sigma_{i}$, advances $S_{i} = \mathrm{KDF}(S_{i-1})$ and returns
+$\tau_{i} = (i, r_{i}, \sigma_{i})$. The simulation is \emph{perfect}: the honest authenticator
+uses $sk$ for nothing except signing exactly these messages, and every other quantity
+($S_{0}$, the ratchet chain, the indices) is computed by $\mathcal{B}$ from the same
+distribution as in the real experiment. Hence $\mathcal{A}$'s view is identical to its view in
+$\mathrm{Forge}^{\mathrm{SPA}}$, and it wins with the same probability.
+
+\emph{Extraction.} Suppose $\mathcal{A}$ outputs a winning token
+$\tau^{*} = (n^{*}, r^{*}, \sigma^{*})$, so that
+\[
+  \mathrm{Verify}\big(pk,\, P(n^{*}, r^{*}),\, \sigma^{*}\big) = 1
+  \qquad\text{and}\qquad
+  (n^{*}, r^{*}) \neq (i, r_{i}) \ \text{ for every queried } i .
+\] The messages submitted to the signing
+oracle are exactly $\{P(i, r_{i}) : i \in Q\}$, and by injectivity of $P$
+(Lemma~\ref{lem:payload-inj}), $(n^{*}, r^{*}) \neq (i, r_{i})$ implies
+$P(n^{*}, r^{*}) \neq P(i, r_{i})$. Therefore $P(n^{*}, r^{*})$ was never queried, and
+$\mathcal{B}$ outputs the pair $\big(P(n^{*}, r^{*}),\, \sigma^{*}\big)$, which is a valid
+existential forgery. Consequently $\mathcal{B}$ wins whenever $\mathcal{A}$ does, which gives the
+stated inequality; the running time is that of $\mathcal{A}$ plus, per query, two hash
+evaluations and one encoding.
+\end{proof}
+
+\begin{remark}[Concrete security]
+\label{rem:concrete-security}
+Lemma~\ref{lem:unforgeable} is a reduction, not an absolute guarantee: it transfers whatever
+security Ed25519 has to the token scheme, with no loss. For Ed25519 the EUF-CMA advantage of a
+$t$-time adversary is bounded, in the random-oracle model, by the difficulty of the
+elliptic-curve discrete logarithm problem on Curve25519, whose best known generic attacks cost
+about $2^{128}$ group operations \citep{bernstein2012high, josefsson2017eddsa}. Nothing in the
+high-water-mark rule changes this: by Lemma~\ref{lem:unforgeable} the index enters only through
+the signed payload, so choosing a distant index gives the adversary no additional power
+(quantified in Theorem~\ref{thm:no-advantage}).
+\end{remark}
+
+\subsection{Lemma 2: Undoing the Ratchet Means Inverting the Hash}
+
+\begin{lemma}[One ratchet step is as hard to undo as $H$ is to invert]
+\label{lem:ratchet-onestep}
+Let $\mathrm{KDF}(S) = H(D_{r} \,\|\, S)$ and let $\mathcal{A}$ be an algorithm running in time
+$t$ that, on input a state $S_{n} = \mathrm{KDF}(S_{n-1})$ with $S_{n-1}$ uniform in
+$\{0,1\}^{\lambda}$, outputs a value $S'$ with $\mathrm{KDF}(S') = S_{n}$ with probability
+$\varepsilon$. Then there is an algorithm $\mathcal{B}$ running in time $t + O(\lambda)$ that, on
+input $y = H(D_{r} \,\|\, x)$ for uniform $x$, outputs a preimage of $y$ under $H$ with the same
+probability $\varepsilon$. Consequently, if $H$ is one-way on the domain-separated slice
+$\{D_{r}\,\|\,x : x \in \{0,1\}^{\lambda}\}$ (Definition~\ref{def:hash}), then $\varepsilon$ is
+negligible: recovering the previous ratchet state is as hard as inverting the hash function.
+\end{lemma}
+
+\begin{proof}
+Define $\mathcal{B}(y) = D_{r} \,\|\, \mathcal{A}(y)$. The input distributions match: $y$ is the
+image under $H$ of $D_{r}$ concatenated with a uniform $\lambda$-bit string, which is exactly the
+distribution of a ratchet state $S_{n} = H(D_{r}\,\|\,S_{n-1})$ with $S_{n-1}$ uniform. Whenever
+$\mathcal{A}$ succeeds, its output $S'$ satisfies $H(D_{r}\,\|\,S') = \mathrm{KDF}(S') = y$, so
+$\mathcal{B}$'s output $D_{r}\,\|\,S'$ is a preimage of $y$ under $H$. The success probabilities
+are therefore equal, and $\mathcal{B}$ costs one concatenation more than $\mathcal{A}$. The final
+claim is the contrapositive.
+\end{proof}
+
+Lemma~\ref{lem:ratchet-onestep} is stated for one step because that is where the cryptographic
+content lies; Theorem~\ref{thm:forward-secrecy} extends it to $d$ steps and shows that going back
+$d$ generations is no easier than going back one. With $H$ instantiated as SHA-512/256, a
+successful attack would in particular yield a preimage for a truncated SHA-512 digest, for which
+no method better than exhaustive search over $2^{256}$ candidates is known
+\citep{nist_fips_180_4}. Note also what the lemma does \emph{not} say: it bounds the cost of
+computing $S_{n-1}$ from $S_{n}$, and says nothing about an attacker who simply \emph{reads} an
+old copy of $S_{n-1}$ that the storage layer failed to erase. That gap is assumption A6, and it is
+a hardware property, not a mathematical one.
+
+
+\subsection{Lemma 3: Publishing a Token Leaks Nothing About the Retained State}
+
+Lemmas~\ref{lem:unforgeable} and~\ref{lem:ratchet-onestep} treat the two directions of attack on a
+state that the adversary must \emph{invert}. A third question is whether the scheme leaks the
+state forwards: every token publishes $r_{n} = \mathrm{DRV}(S_{n-1})$, a value computed from the
+very state from which $S_{n}$ is derived, and an adversary who could pass from $r_{n}$ to $S_{n}$
+would obtain all subsequent tokens without capturing the device. Assumption A7 excludes this, and
+the following lemma records exactly what A7 buys.
+
+\begin{lemma}[Independence of the derived value and the next state]
+\label{lem:drv-indep}
+Model $H$ as a random oracle and let $D_{r} \neq D_{d}$ be distinct prefixes of equal length. Let
+$S_{n-1}$ be uniform in $\{0,1\}^{\lambda}$ and unknown to the adversary, and put
+$r_{n} = H(D_{d}\,\|\,S_{n-1})$ and $S_{n} = H(D_{r}\,\|\,S_{n-1})$. Then for any adversary that
+is given $r_{n}$ and makes at most $q$ oracle queries, the probability of outputting $S_{n}$ is at
+most $(q+1)/2^{\lambda}$.
+\end{lemma}
+
+\begin{proof}
+Since $D_{r} \neq D_{d}$ and the two prefixes have equal length, $D_{d}\,\|\,S_{n-1}$ and
+$D_{r}\,\|\,S_{n-1}$ are distinct points of the oracle's domain, so $r_{n}$ and $S_{n}$ are
+independent uniform $\lambda$-bit strings. Consider the event $Q$ that the adversary queries the
+oracle at $D_{r}\,\|\,S_{n-1}$. Conditioned on $\lnot Q$, the value $S_{n}$ is uniform and
+independent of the adversary's entire view, so it is output with probability at most
+$2^{-\lambda}$. To cause $Q$ the adversary must query a point whose suffix is $S_{n-1}$; as
+$S_{n-1}$ is uniform, unknown, and constrained by the view only through $r_{n}$---itself a
+uniform value independent of $S_{n-1}$ in the oracle model---each query hits it with probability
+at most $2^{-\lambda}$, whence $\Pr[Q] \le q/2^{\lambda}$. Summing the two cases gives the bound.
+\end{proof}
+
+Lemma~\ref{lem:drv-indep} is the forward counterpart of Lemma~\ref{lem:ratchet-onestep}: the
+former says that observing tokens does not advance an adversary towards the client's future
+states, the latter that holding a state does not lead back to its past ones. Together with
+Lemma~\ref{lem:unforgeable} they discharge goals G3 and G4 of Section~\ref{sec:goals}, up to the
+extension from one ratchet step to $d$ steps carried out in Theorem~\ref{thm:forward-secrecy}.
+
+These lemmas, together with Definitions~\ref{def:token} and~\ref{def:verifier}, are all that is
+required for the analytical results of Chapter~\ref{ch:results}.
+
+\section{Summary and Roadmap}
+\label{sec:prelim-roadmap}
+
+Table~\ref{tab:roadmap} records where each goal is discharged and on what it depends, so that the
+results of Chapter~\ref{ch:results} can be traced back to the assumptions they rest on.
+
+\begin{table}[h!]
+\centering
+\caption{Security goals, the results that discharge them, and their dependencies}
+\label{tab:roadmap}
+\footnotesize
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Goal & Discharged by & Depends on & Model \\
+\midrule
+G1 (Def.~\ref{def:goal-complete}) & Thm.~\ref{thm:completeness}, Thm.~\ref{thm:skip} & \eqref{eq:accept}, correctness of $\Sigma$ &---\\
+G2 (Def.~\ref{def:goal-fresh}) & Thm.~\ref{thm:replay}, Thm.~\ref{thm:monotone} & \eqref{eq:accept}, \eqref{eq:update} &---\\
+G3 (Def.~\ref{def:goal-unforge}) & Lem.~\ref{lem:unforgeable}, Thm.~\ref{thm:authenticity} & A4, EUF-CMA of $\Sigma$, Lem.~\ref{lem:payload-inj} & Standard \\
+G4 (Def.~\ref{def:goal-fs}) & Lem.~\ref{lem:ratchet-onestep}, Thm.~\ref{thm:forward-secrecy} & A4, A6, one-wayness of $H$ & Standard \\
+G4, token values & Lem.~\ref{lem:drv-indep}, Cor.~\ref{cor:past-tokens} & A6, A7 & Random oracle \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two entries of the table deserve emphasis. G1 and G2 depend on no cryptographic assumption at all:
+they are consequences of the acceptance rule, which is why they can be checked automatically over
+every signature predicate of a finite model (Appendix~\ref{app:verify}); the same suite also
+exercises the deterministic core of the three lemmas of Section~\ref{sec:security-lemmas}---the
+simulator's transcript, the extraction of the forgery, the reduction from $d$ ratchet steps to
+one, the domain-separation fact and the counting bound---on bounded ranges. Those checks are
+tests, not proofs: they cover a finite fragment of each statement, and the probabilistic
+bookkeeping and the hardness assumptions remain on paper. G4, by contrast, depends on A6, an
+assumption about hardware rather than mathematics, and is therefore the weakest link in the chain
+--- a point returned to in the limitations of Chapter~\ref{ch:results}.

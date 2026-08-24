@@ -1,0 +1,2 @@
+binary_bytes,declared_bytes,base32_chars,hotp6_chars,verifier_state_bytes,client_state_bytes
+104,104,167,6,40,72

@@ -1,11 +1,118 @@
-\chapter{Appendix}
+\chapter{Prototype Source Code and Raw Measurements}
+\label{app:code}
 
-Use this appendix for supplementary derivations, extra tables, code snippets, or supporting material that is useful but not essential to the main text.
+This appendix contains the reference implementation of the model analysed in
+Chapter~\ref{ch:results}, the validation harness, and the raw output of the measurement suite. All
+files are stored in the \texttt{code/} directory of the project; the measurement output is written
+to \texttt{results/}.
 
-\section{Example Listing}
+\section{Reproducing the Results}
 
-\begin{lstlisting}[caption={Template for supplementary code}, label={lst:appendix-template}]
-def helper(data):
-    """Replace this with supporting code or derivations."""
-    return data
+\begin{lstlisting}[language=bash, caption={Commands used to produce every number and figure in
+Chapter~\ref{ch:results}}, label={lst:repro}]
+python3 -m pip install cryptography matplotlib
+cd code
+python3 validate.py       # property-based validation, invariants V1-V10
+python3 verify_claims.py  # automated claim checks C1-C18 (Appendix B)
+python3 experiments.py    # experiments E1-E5, writes ../results/*.csv
+python3 plots.py          # writes ../images/*.pdf
 \end{lstlisting}
+
+\section{The Model: \texttt{spa\_otp.py}}
+
+\lstinputlisting[language=Python, caption={Reference implementation of the SPA model: ratchet,
+token, authenticator, stateless verifier, and the RFC~4226 baseline},
+label={lst:model}]{code/spa_otp.py}
+
+\section{Validation Harness: \texttt{validate.py}}
+
+\lstinputlisting[language=Python, caption={Property-based validation of invariants V1--V10},
+label={lst:validate}]{code/validate.py}
+
+\section{Claim-Checking Suite: \texttt{verify\_claims.py}}
+
+The claim-checking suite is described in Appendix~\ref{app:verify}; its source is
+\texttt{code/verify\_claims.py} and is not reproduced here, being longer than the modules above
+and consisting mostly of the enumeration loops summarised in Table~\ref{tab:verify-claims}.
+
+\section{Measurement Suite: \texttt{experiments.py}}
+
+\lstinputlisting[language=Python, caption={Measurement suite for experiments E1--E5},
+label={lst:experiments}]{code/experiments.py}
+
+\section{Raw Measurement Data}
+
+Table~\ref{tab:raw-spa} and Table~\ref{tab:raw-hotp} reproduce the contents of
+\texttt{results/e2\_verification\_vs\_gap.csv} and \texttt{results/e3\_hotp\_vs\_gap.csv}; all
+figures are in microseconds.
+
+\begin{table}[h!]
+\centering
+\caption{Experiment E2---stateless verification latency ($n = 2000$ per row)}
+\label{tab:raw-spa}
+\begin{tabular}{rrrrrrr}
+\toprule
+$d$ & mean & median & st.\ dev. & p95 & min & max \\
+\midrule
+$1$       & 118.03 & 115.79 & 5.21 & 131.18 & 115.33 & 157.39 \\
+$2$       & 119.28 & 117.12 & 5.02 & 131.83 & 116.79 & 159.93 \\
+$5$       & 117.88 & 115.77 & 5.33 & 130.32 & 115.40 & 213.68 \\
+$10$      & 118.57 & 116.46 & 5.04 & 131.72 & 116.14 & 156.52 \\
+$50$      & 117.41 & 115.34 & 5.21 & 129.95 & 115.06 & 192.24 \\
+$100$     & 118.07 & 115.91 & 5.46 & 131.09 & 115.60 & 204.84 \\
+$500$     & 117.70 & 115.56 & 5.56 & 130.28 & 115.24 & 201.41 \\
+$1000$    & 117.37 & 115.29 & 5.51 & 129.83 & 114.94 & 238.08 \\
+$10^{4}$  & 116.93 & 114.74 & 5.33 & 130.54 & 114.39 & 164.10 \\
+$10^{5}$  & 116.33 & 114.03 & 5.82 & 129.70 & 113.66 & 207.02 \\
+$10^{6}$  & 118.41 & 116.32 & 4.64 & 128.68 & 115.95 & 194.32 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h!]
+\centering
+\caption{Experiment E3---counter-based (RFC~4226) verification with window $W = 1000$
+($n = 2000$ for $d \le 100$, $n = 20$ above)}
+\label{tab:raw-hotp}
+\begin{tabular}{rrrrrrl}
+\toprule
+$d$ & mean & median & st.\ dev. & p95 & evals & outcome \\
+\midrule
+$1$      & 3.16    & 3.04    & 1.06  & 3.30    & 1    & accept \\
+$2$      & 5.80    & 5.69    & 0.99  & 5.82    & 2    & accept \\
+$5$      & 13.89   & 13.62   & 1.80  & 13.80   & 5    & accept \\
+$10$     & 27.28   & 26.82   & 2.16  & 30.33   & 10   & accept \\
+$50$     & 134.53  & 132.17  & 6.28  & 145.13  & 50   & accept \\
+$100$    & 266.97  & 264.87  & 7.46  & 278.59  & 100  & accept \\
+$500$    & 1345.61 & 1342.61 & 13.50 & 1357.23 & 500  & accept \\
+$1000$   & 2695.01 & 2695.69 & 10.08 & 2707.85 & 1000 & accept \\
+$10^{4}$ & 2694.28 & 2693.41 & 12.32 & 2714.86 & 1000 & reject (lockout) \\
+$10^{5}$ & 2693.32 & 2693.07 & 11.01 & 2707.74 & 1000 & reject (lockout) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h!]
+\centering
+\caption{Experiments E1, E4 and E5---generation, payload and ratchet}
+\label{tab:raw-misc}
+\begin{tabular}{lr}
+\toprule
+Quantity & Value \\
+\midrule
+Token generation, mean ($n = 2000$)      & $39.74\,\mu\text{s}$ \\
+Token generation, median                 & $38.76\,\mu\text{s}$ \\
+Token generation, st.\ dev.              & $3.39\,\mu\text{s}$ \\
+Token generation, p95                    & $45.19\,\mu\text{s}$ \\
+Ratchet step, mean ($n = 2000$)          & $1.111\,\mu\text{s}$ \\
+Ratchet step, median                     & $1.080\,\mu\text{s}$ \\
+Token size, binary                       & 104 bytes \\
+Token size, unpadded Base32              & 167 characters \\
+Verifier state per user                  & 40 bytes (32 B public key + 8 B mark) \\
+Client state                             & 72 bytes (32 B key + 32 B state + 8 B index) \\
+Validation assertions executed / failed  & $13\,390$ / $0$ \\
+\quad of which invariants V1--V9          & $11\,623$ \\
+\quad of which pending buffer (V10)       & $1\,767$ \\
+\bottomrule
+\end{tabular}
+\end{table}

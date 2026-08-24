@@ -1,7 +1,7 @@
 % Centralized editable metadata for the template.
 % Replace these defaults directly in this file.
 
-\newcommand{\thesistitle}{Design and Analysis of a Mathematical Model for Offline One-Time Password Generation and Verification}
+\newcommand{\thesistitle}{Stateless-Verifier Authentication: Design and Analysis of a Mathematical Model for Offline One-Time Password Generation and Verification}
 \newcommand{\thesisauthor}{Ighalo Genesis Osasenaga}
 \newcommand{\studentid}{PSC2202134}
 \newcommand{\projectyear}{June 2026}
@@ -9,8 +9,79 @@
 \newcommand{\facultyname}{Computing}
 \newcommand{\institutionname}{University of Benin}
 \newcommand{\degreeaward}{Bachelor of Science}
+\newcommand{\state}{Edo State, Nigeria}
 \newcommand{\supervisorname}{Dr. Annie E. Egwali}
 \newcommand{\hodname}{Head of Department}
-\newcommand{\abstracttext}{Write a concise abstract of the project here.}
-\newcommand{\dedicationtext}{Write your dedication here.}
-\newcommand{\acknowledgmentstext}{Write your acknowledgments here.}
+\newcommand{\projectrepository}{https://github.com/daves-hub/my-fy-project}
+\newcommand{\abstracttext}{%
+Multi-factor authentication in disconnected, air-gapped and clock-sensitive environments still
+relies on the HMAC-based (HOTP) and time-based (TOTP) one-time password standards. Both use a
+shared secret, both require counter or clock synchronisation, and neither offers forward secrecy:
+if the authenticator is compromised, every past and future code is exposed.
+This project designs and analyses a mathematical model, called \emph{Sequence-Proof
+Authentication} (SPA), that removes these three limitations. Unlike HOTP and TOTP, the client
+holds an Edwards-curve (Ed25519) private key alongside a hash ratchet that is destructively
+updated after every code. A token consists of three parts: the current sequence index, the
+current derived ratchet value, and a digital signature binding them together. The offline
+verifier stores only the corresponding public key and a single high-water mark (the largest
+accepted index), and accepts a token if and only if the presented index exceeds that mark and the
+signature is valid. The design replaces the \emph{shared} secret by public-key signatures while
+deliberately keeping a one-way hash---itself symmetric mathematics---for state destruction;
+it is the verifier, not the system as a whole, that is stateless, since the client must remember
+and advance its own state.
+The model is analysed formally. Correctness (an honest token is always accepted when its index
+exceeds the mark) is proved directly; unforgeability is proved by an explicit reduction showing
+that a forged token of a fresh index yields an existential forgery against Ed25519; and replay
+resistance follows from the monotonicity of the mark. Forward secrecy is reduced to the
+one-wayness of the ratchet: recovering a state used $d$ generations earlier is proved to be as
+hard as inverting a single application of the hash function, here SHA-512/256. It is also proved
+that skipped or burned indices can never be reused, which permanently locks them out---a
+deliberate trade-off for eliminating synchronisation windows, and one whose usability cost is
+analysed and mitigated by a pending-code buffer.
+Eighteen of the claims made about the model were in addition re-checked automatically, over
+$34.9$ million cases: exhaustively on a finite model of the verifier that enumerates every
+signature predicate, and by sampling on the prototype. Those checks are bounded tests rather than
+proofs---they cover a finite fragment of statements that quantify over unbounded indices, gaps
+and sessions---and the cryptographic reductions themselves remain pen-and-paper proofs resting
+on the hardness of Ed25519 and SHA-512/256.
+A decoupled prototype (offline generator and offline verifier) was implemented in Python and
+validated by $13\,390$ property-based assertions over randomised sessions, with zero violations.
+On this prototype, verification latency is constant at $116$--$119$ microseconds whether the
+sequence gap is $1$ or $10^{6}$, whereas a counter-based verifier with a look-ahead window of one
+thousand costs $2.70$ microseconds per candidate, grows linearly with the gap and fails entirely
+beyond its window. Token generation costs $39.7$ microseconds, of which the ratchet step accounts
+for $1.11$ microseconds; a token occupies $104$ bytes and the verifier stores $40$ non-secret
+bytes per user.
+The study concludes that replacing shared secrets and synchronised clocks by signed sequence
+proofs turns offline verification from a linear search problem into a constant-time decision. The
+price is a larger token payload---$104$ bytes instead of six digits, so the token must be
+scanned rather than typed---the irreversible loss of bypassed indices, and a forward-secrecy
+guarantee that holds only where the device can genuinely erase its previous state.%
+}
+\newcommand{\dedicationtext}{%
+To my family, for their unfailing support and encouragement throughout the course of this
+programme.%
+}
+\newcommand{\acknowledgmentstext}{%
+Above all, I give thanks to Jehovah God for the strength, wisdom, guidance and perseverance
+granted to me throughout the course of this project. I am deeply grateful for the ability to
+learn, reason through difficult problems, and bring this work to completion.
+
+I sincerely appreciate my supervisor, \supervisorname, for the guidance, patience, constructive
+criticism and valuable feedback provided throughout the development of this project. Their
+insight and supervision were instrumental in shaping this work from its initial conception into
+the study presented here.
+
+I also express my gratitude to the academic and technical staff of the Department of
+\departmentname, \institutionname, whose teaching, training and support provided the
+foundation upon which this work was built. I am equally grateful to my colleagues and peers
+who reviewed portions of this work, challenged my assumptions, asked difficult questions, and
+offered suggestions that helped me identify weaknesses and improve the clarity and quality of
+the project.
+
+Finally, I extend my heartfelt appreciation to my family and friends for their encouragement,
+patience, prayers and unwavering support throughout the course of my studies and particularly
+during the demanding stages of this project. Their support, in ways both great and small,
+made the completion of this work possible. To everyone who contributed directly or indirectly
+to this project, I am sincerely grateful.%
+}

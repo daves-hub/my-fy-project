@@ -1,6 +1,11 @@
 ## vscode workspace config
 .vscode/
 
+## Manim outputs
+media/
+videos/
+images/manim/
+
 ## Core latex/pdflatex auxiliary files:
 *.aux
 *.lof
@@ -230,6 +235,7 @@ sympy-plots-for-*.tex/
 # pythontex
 *.pytxcode
 pythontex-files-*/
+__pycache__/
 
 # tcolorbox
 *.listing

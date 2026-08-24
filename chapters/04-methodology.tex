@@ -1,0 +1,372 @@
+\chapter{Methodology}
+\label{ch:methodology}
+
+\section{Research Design}
+\label{sec:research-design}
+
+The study follows a \emph{design-science} methodology: an artefact (a mathematical model and its
+reference implementation) is designed, its properties are established analytically, and the
+artefact is then evaluated experimentally against the incumbent standard. The work is organised
+into four phases, mapped one-to-one onto the objectives stated in Chapter~1.
+
+\begin{enumerate}
+  \item \textbf{Analysis phase (Objective 1).} The synchronisation, storage and forward-secrecy
+        behaviour of HOTP and TOTP is expressed in the notation of Chapter~\ref{ch:preliminaries}
+        so that it can be compared with the proposed scheme on identical terms
+        \citep{mraihi2005hotp, mraihi2011totp}. The outcome is the
+        cost model of Section~\ref{sec:cost-model}.
+  \item \textbf{Design phase (Objective 2).} The SPA model is specified as three algorithms
+        (provisioning, generation, verification) over the primitives of
+        Section~\ref{sec:primitives}, together with a token encoding
+        (Section~\ref{sec:encoding}).
+  \item \textbf{Implementation phase (Objective 3).} A decoupled prototype is implemented in
+        Python: an authenticator object holding a destructive ratchet, and an independent verifier
+        object holding only a public key and a high-water mark
+        (Section~\ref{sec:implementation}).
+  \item \textbf{Evaluation phase (Objective 4).} The artefact is evaluated analytically (proofs,
+        Chapter~\ref{ch:results}) and empirically (latency, payload and state measurements,
+        Section~\ref{sec:experimental-design}), and validated by property-based testing
+        (Section~\ref{sec:validation}).
+\end{enumerate}
+
+\section{Architecture of the Proposed Model}
+\label{sec:architecture}
+
+The model comprises two mutually disconnected components and a single provisioning event, as
+shown in Figure~\ref{fig:architecture}. During enrolment the authenticator generates an Ed25519
+key pair and a random ratchet seed, and transfers \emph{only} the public key to the verifier. From
+that moment the two components never communicate again except through the token itself, which the
+user transcribes or scans.
+
+\begin{figure}[h!]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, align=center, minimum height=1.5cm, minimum width=3.6cm,
+              font=\small},
+  lbl/.style={font=\scriptsize, align=center}
+]
+\node[box] (client) {\textbf{Authenticator (offline)}\\ $sk$, $S_{n}$, $n$\\ destructive ratchet};
+\node[box, right=5.2cm of client] (server) {\textbf{Verifier (offline)}\\ $pk$, $w$\\ high-water mark};
+\draw[-{Stealth}, thick] ([yshift=6mm]client.east) -- ([yshift=6mm]server.west)
+  node[midway, above, lbl] {enrolment (once, out-of-band): $pk$};
+\draw[-{Stealth}, thick] ([yshift=-4mm]client.east) -- ([yshift=-4mm]server.west)
+  node[midway, below, lbl] {token $\tau_{n} = (n, r_{n}, \sigma_{n})$\\ (QR code / manual entry)};
+\node[lbl, below=3mm of client] {$S_{n+1} = \mathrm{KDF}(S_{n})$, $S_{n}$ erased};
+\node[lbl, below=3mm of server] {accept iff $n > w$ and $\sigma$ verifies; then $w \gets n$};
+\end{tikzpicture}
+\caption{Architecture of the SPA model. No secret is shared, no clock is used, and no channel
+exists at authentication time.}
+\label{fig:architecture}
+\end{figure}
+
+\section{Protocol Specification}
+\label{sec:protocol}
+
+Algorithms~\ref{alg:provision}, \ref{alg:generate} and~\ref{alg:verify} specify the three
+procedures. All three are deterministic apart from the key and seed generation in
+Algorithm~\ref{alg:provision}.
+
+\begin{algorithm}[h!]
+\caption{$\mathrm{Provision}(1^{\lambda})$---executed once, at enrolment}
+\label{alg:provision}
+\begin{algorithmic}[1]
+\State $(sk, pk) \gets \mathrm{Gen}(1^{\lambda})$ \Comment{Ed25519 key pair, generated on the client}
+\State $S_{0} \xleftarrow{\$} \{0,1\}^{\lambda}$ \Comment{random ratchet seed}
+\State client stores $(sk, S_{0}, n \gets 0)$
+\State transfer $pk$ to the verifier over an authenticated out-of-band channel
+\State verifier stores $(pk, w \gets 0)$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h!]
+\caption{$\mathrm{Generate}()$---executed by the offline authenticator}
+\label{alg:generate}
+\begin{algorithmic}[1]
+\Require client state $(sk, S, n)$
+\State $n \gets n + 1$
+\State $r \gets \mathrm{DRV}(S)$ \Comment{$r = H(D_{d} \,\|\, S)$}
+\State $\sigma \gets \mathrm{Sign}\big(sk, P(n, r)\big)$ \Comment{$P(n,r) = D_{p} \,\|\, \langle n\rangle_{8} \,\|\, r$}
+\State $S \gets \mathrm{KDF}(S)$ \Comment{ratchet advance}
+\State \textbf{erase} the previous value of $S$ from persistent storage
+\State \Return $\tau = (n, r, \sigma)$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h!]
+\caption{$\mathrm{Verify}(\tau)$---executed by the offline verifier}
+\label{alg:verify}
+\begin{algorithmic}[1]
+\Require verifier state $(pk, w)$, token $\tau = (n, r, \sigma)$
+\If{$n \le w$} \State \Return \textsc{reject} \Comment{stale, replayed or burned index}
+\EndIf
+\If{$\mathrm{Verify}(pk, P(n,r), \sigma) = 0$} \State \Return \textsc{reject}
+\EndIf
+\State $w \gets n$ \Comment{jump directly to the presented index}
+\State \Return \textsc{accept}
+\end{algorithmic}
+\end{algorithm}
+
+Three design decisions deserve emphasis.
+
+\begin{itemize}
+  \item \textbf{The index is inside the signed payload.} Because $n$ is signed, the verifier does
+        not need to \emph{search} for the index: it reads it, checks the signature, and thereby
+        obtains a cryptographic proof of the sequence position. This is what removes the linear
+        look-ahead loop of HOTP.
+  \item \textbf{The mark jumps.} On acceptance the verifier sets $w \gets n$ rather than
+        $w \gets w+1$; unused indices are skipped in one step and simultaneously invalidated.
+  \item \textbf{The ratchet is destructive.} The value $r_{n}$ is derived from a state that is
+        overwritten immediately after signing, so the authenticator cannot reproduce a past token
+        even under coercion.
+\end{itemize}
+
+\section{Token Encoding and Transport}
+\label{sec:encoding}
+
+A token is serialised as the fixed-length byte string of Table~\ref{tab:token-layout}. The layout
+is self-delimiting, which is what makes the payload encoding injective
+(Lemma~\ref{lem:payload-inj}).
+
+\begin{table}[h!]
+\centering
+\caption{Wire format of an SPA token}
+\label{tab:token-layout}
+\begin{tabular}{llll}
+\toprule
+Offset (bytes) & Field & Size (bytes) & Content \\
+\midrule
+$0$--$7$    & index $n$        & 8  & big-endian unsigned integer \\
+$8$--$39$   & derived value $r$ & 32 & $\mathrm{DRV}(S_{n-1})$, SHA-512/256 output \\
+$40$--$103$ & signature $\sigma$ & 64 & Ed25519 signature over $P(n,r)$ \\
+\midrule
+\multicolumn{2}{l}{\textbf{Total}} & \textbf{104} & 167 characters in unpadded Base32 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For manual channels the byte string is rendered in unpadded Base32 ($167$ characters) or, far
+more practically, in a QR code, which comfortably accommodates $104$ bytes. This is the payload
+cost of replacing the \emph{shared} secret by a signed sequence proof, and it is quantified in
+Section~\ref{sec:payload-results}. The trade-off should be stated plainly: a six-digit HOTP code
+can be read aloud and typed, whereas a $167$-character Base32 string cannot. The proposed scheme
+is therefore intended for camera-based (QR) or short-range (NFC, Bluetooth) transfer. Constant
+verification latency is obtained precisely \emph{because} the client transmits the index
+explicitly instead of leaving the verifier to search for it; the token is larger for the same
+reason.
+
+\section{State Management}
+\label{sec:state}
+
+\paragraph{Client.} The authenticator stores exactly $(sk, S, n)$: $32$ bytes of signing key,
+$32$ bytes of ratchet state and an $8$-byte counter. Advancing the ratchet is an in-place
+overwrite; if the write is interrupted, the client re-reads the stored state, so the invariant
+``the stored state is either $S_{n}$ or $S_{n+1}$'' is preserved. Crucially, an interruption can
+only \emph{lose} indices, never resurrect them.
+
+\paragraph{Verifier.} The verifier stores exactly $(pk, w)$: $32$ bytes of public key and an
+$8$-byte mark, i.e.\ $40$ bytes per enrolled user, independent of how many tokens have ever been
+issued. There is no per-token record, no window buffer and no replay cache; the mark alone
+summarises the whole history (Theorem~\ref{thm:stateless}).
+
+\section{Pending-Code Buffer}
+\label{sec:pending-buffer}
+
+Algorithm~\ref{alg:generate} advances the ratchet as part of producing a token, so a code that is
+generated and never submitted destroys its index permanently
+(Theorem~\ref{thm:burn}). Unlike HOTP, where the verifier can skip forward inside its window and
+an administrator can resynchronise the counter, there is no recovery: the index is gone. For a
+user who opens the authenticator application by accident, this is a genuine usability defect, and
+it deserves an explicit mitigation rather than a footnote.
+
+The mitigation adopted here separates \emph{display} from \emph{consumption}. The client keeps at
+most one \emph{pending} token, produced by Algorithm~\ref{alg:stage}, which computes $r$ and
+$\sigma$ for the next index \emph{without} advancing the ratchet. Re-opening the application
+re-displays the same pending token; the ratchet advances only when the user confirms that the
+code was actually used (or when the client is explicitly asked to move on). Accidental
+generations therefore cost nothing.
+
+\begin{algorithm}[h!]
+\caption{$\mathrm{Stage}()$ / $\mathrm{Commit}()$---pending-code buffer on the client}
+\label{alg:stage}
+\begin{algorithmic}[1]
+\Require client state $(sk, S, n, \pi)$ with pending slot $\pi \in \{\bot\} \cup \mathcal{T}$
+\Function{Stage}{}
+  \If{$\pi = \bot$}
+    \State $r \gets \mathrm{DRV}(S)$;\quad $\sigma \gets \mathrm{Sign}(sk, P(n+1, r))$
+    \State $\pi \gets (n+1, r, \sigma)$ \Comment{ratchet \emph{not} advanced}
+  \EndIf
+  \State \Return $\pi$ \Comment{idempotent: repeated calls return the same token}
+\EndFunction
+\Function{Commit}{} \Comment{invoked when the code has been used}
+  \State $n \gets n + 1$;\quad $S \gets \mathrm{KDF}(S)$;\quad \textbf{erase} the previous $S$
+  \State $\pi \gets \bot$
+\EndFunction
+\Function{Discard}{} \Comment{user dismissed the code without using it}
+  \State $\pi \gets \bot$ \Comment{index not burned; the same token can be staged again}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+Two consequences must be recorded honestly.
+
+\begin{itemize}
+  \item \textbf{The buffer trades forward secrecy for availability, briefly.} While a token is
+        pending, the state $S_{n}$ that produced it has \emph{not} been destroyed, so an
+        adversary capturing the device at that moment learns the pending code (and could
+        recompute it). Forward secrecy for index $n+1$ begins at $\mathrm{Commit}$, not at
+        $\mathrm{Stage}$. A deployment should therefore commit as soon as the code is scanned,
+        and should expire a pending token after a short interval.
+  \item \textbf{It does not eliminate burning, only accidental burning.} A user who deliberately
+        generates and commits codes without submitting them still burns indices, and
+        Theorem~\ref{thm:burn} still applies. The buffer removes the most common cause of loss,
+        not the property itself.
+\end{itemize}
+
+The buffer is implemented in the prototype (\texttt{stage}, \texttt{commit}, \texttt{discard} in
+\texttt{spa\_otp.py}) and validated as invariant V10 in Section~\ref{sec:validation}.
+
+\section{Cost Model for the Comparative Analysis}
+\label{sec:cost-model}
+
+To compare the proposed verifier with a counter-based one on equal terms, verification cost is
+measured as the number of \emph{cryptographic evaluations} performed by the verifier for a single
+authentication attempt, since these dominate the running time.
+
+A counter-based verifier \citep{mraihi2005hotp} holding counter $w$ and look-ahead window $W$
+receives a code and must recompute candidate codes $\mathrm{HOTP}(K, w+1), \dots, \mathrm{HOTP}(K, w+W)$ until one matches.
+Writing $d = n - w$ for the gap between the stored counter and the index actually reached by the
+client, its cost is
+\begin{equation}\label{eq:hotp-cost}
+  C_{\mathrm{HOTP}}(d) =
+  \begin{cases}
+    d, & 1 \le d \le W \quad \text{(accepted)},\\
+    W, & d > W \quad\ \; \text{(rejected: desynchronisation lockout)} .
+  \end{cases}
+\end{equation}
+The proposed verifier, by contrast, performs one comparison and one signature verification:
+\begin{equation}\label{eq:spa-cost}
+  C_{\mathrm{SPA}}(d) = 1 \qquad \text{for every } d \ge 1 .
+\end{equation}
+Equations~\eqref{eq:hotp-cost} and~\eqref{eq:spa-cost} are proved in
+Section~\ref{sec:cost-results} and measured in Section~\ref{sec:latency-results}. They are stated
+here because they define the dependent variable of the experiments.
+
+Counting evaluations is not the same as counting time, and the difference matters for an honest
+comparison. One evaluation is not one unit of work in both schemes: a candidate HOTP code is a
+single HMAC-SHA1 computation, whereas the proposed verifier performs an Ed25519 verification,
+which is roughly fifty times more expensive. The proposed scheme is therefore \emph{not} faster
+than HOTP at small gaps---it is slower---and its advantage is asymptotic: its cost is
+$\Theta(1)$ where the baseline's is $\Theta(\min(d,W))$, so the two cross at a gap of a few dozen
+(measured in Section~\ref{sec:latency-results}), beyond which the baseline first becomes slower
+and then, past $W$, rejects legitimate codes outright. Both the crossover point and the constant
+factor are reported in Chapter~\ref{ch:results}, and the constant-latency claim is always to be
+read together with the $104$-byte payload that buys it.
+
+\section{Prototype Implementation}
+\label{sec:implementation}
+
+The prototype is written in Python~3.11 and consists of three modules stored in the
+\texttt{code/} directory of the project:
+
+\begin{itemize}
+  \item \texttt{spa\_otp.py}---the model: the functions $\mathrm{KDF}$, $\mathrm{DRV}$ and $P$,
+        the \texttt{Token} record with its encoders, the \texttt{Client} (authenticator) class, the
+        \texttt{Verifier} class, and a reference RFC~4226 HOTP verifier used as the baseline;
+  \item \texttt{validate.py}---the property-based validation suite of
+        Section~\ref{sec:validation};
+  \item \texttt{verify\_claims.py}---the automated claim-checking suite of
+        Section~\ref{sec:claim-checks}, which re-tests the numbered claims of the report one by
+        one and reports the bounded range covered by each check;
+  \item \texttt{experiments.py} and \texttt{plots.py}---the measurement suite of
+        Section~\ref{sec:experimental-design} and the figure generation.
+\end{itemize}
+
+Ed25519 signing and verification are provided by the \texttt{cryptography} library (version
+$50.0.0$), which binds to OpenSSL; SHA-512/256 comes from the standard library. Client and verifier
+communicate only by passing a serialised token, so neither can access the other's state---the
+decoupling required by Objective~3 is enforced structurally.
+Listing~\ref{lst:core} shows the core of the two state machines.
+
+\begin{lstlisting}[caption={Core of the authenticator and of the stateless verifier},
+                   label={lst:core}]
+def generate(self) -> Token:
+    """Produce the next token and ratchet the state forward (destructively)."""
+    self._index += 1
+    nonce = derive(self._state)
+    sig = self._sk.sign(payload(self._index, nonce))
+    # Destructive ratchet: S_n is overwritten by S_{n+1} and is unrecoverable.
+    self._state = kdf(self._state)
+    return Token(self._index, nonce, sig)
+
+def verify(self, token: Token) -> bool:
+    """Decide a token and, on acceptance, jump the mark straight to its index."""
+    if token.index <= self._mark:
+        return False
+    if not self.signature_valid(token):
+        return False
+    self._mark = token.index
+    return True
+\end{lstlisting}
+
+\section{Experimental Design}
+\label{sec:experimental-design}
+
+\paragraph{Metrics.} Four dependent variables are measured: (i) token generation latency;
+(ii) verification latency; (iii) number of cryptographic evaluations per verification; and
+(iv) payload and state sizes in bytes.
+
+\paragraph{Factors.} The single controlled factor is the sequence gap
+$d \in \{1, 2, 5, 10, 50, 10^{2}, 5\cdot 10^{2}, 10^{3}, 10^{4}, 10^{5}, 10^{6}\}$, i.e.\ the
+distance between the verifier's stored state and the index presented by the client. The baseline
+is a counter-based RFC~4226 verifier \citep{mraihi2005hotp} with look-ahead window $W = 1000$, an intentionally generous
+choice: deployed systems typically use $W \le 20$.
+
+\paragraph{Procedure.} Each configuration is executed $2000$ times (reduced to $20$ repetitions
+for the baseline at gaps above $100$, where a single measurement already exceeds a millisecond),
+preceded by $200$ warm-up iterations to remove interpreter and library start-up effects. Timings
+use the monotonic high-resolution counter \texttt{time.perf\_counter\_ns()}. For each
+configuration the mean, median, standard deviation, 95th percentile, minimum and maximum are
+recorded and written to \texttt{results/*.csv}.
+
+\paragraph{Environment.} All measurements were taken on a single-threaded x86-64 Linux container
+running CPython~3.11.14 with \texttt{cryptography}~$50.0.0$. Absolute latencies are therefore
+those of an interpreted reference implementation and should not be read as the performance of an
+optimised embedded deployment; the quantities of interest are the \emph{shape} of the latency
+curves (constant versus linear in $d$) and the ratios between the two schemes, both of which are
+implementation-independent.
+
+\section{Validation}
+\label{sec:validation}
+
+Correctness is validated by property-based testing over randomised sessions: random numbers of
+tokens, random skipped indices, random replays and random tampering. Ten invariants are
+asserted, each mirroring a proposition proved in Chapter~\ref{ch:results} or a design rule of
+Section~\ref{sec:pending-buffer}:
+
+\begin{enumerate}[label=\textbf{V\arabic*.}]
+  \item \textbf{Completeness}---an honest token is accepted if and only if its index exceeds the
+        mark (Theorem~\ref{thm:completeness}).
+  \item \textbf{Monotonicity}---the mark never decreases, and strictly increases on acceptance
+        (Theorem~\ref{thm:monotone}).
+  \item \textbf{Replay resistance}---no token is accepted twice
+        (Theorem~\ref{thm:replay}).
+  \item \textbf{Burning}---indices at or below the mark are rejected for ever
+        (Theorem~\ref{thm:burn}).
+  \item \textbf{Skip-ahead}---arbitrarily large gaps are accepted
+        (Theorem~\ref{thm:skip}).
+  \item \textbf{Tamper resistance}---a modified index, derived value or signature is rejected
+        (Theorem~\ref{thm:authenticity}).
+  \item \textbf{Wrong-key rejection}---tokens signed by a different key are rejected
+        (Theorem~\ref{thm:authenticity}).
+  \item \textbf{Ratchet determinism}---the derived values reproduce the chain
+        $r_{n} = \mathrm{DRV}(\mathrm{KDF}^{n-1}(S_{0}))$ and the client never moves backwards
+        (Lemma~\ref{lem:ratchet-compose}).
+  \item \textbf{Encoding round-trip}---binary and Base32 transport forms are lossless and the
+        payload encoding is injective (Lemma~\ref{lem:payload-inj}).
+  \item \textbf{Pending buffer}---staging a code repeatedly returns the same token and burns no
+        index, discarding it burns no index, and committing advances the sequence by exactly one
+        (Section~\ref{sec:pending-buffer}).
+\end{enumerate}
+
+The suite is deterministic (a fixed pseudo-random seed) so that the reported outcome is
+reproducible; its result is given in Section~\ref{sec:validation-results}.
