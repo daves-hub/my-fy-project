@@ -32,11 +32,15 @@
 \usepackage{xr}
 % \usepackage{fouriernc}
 
+% Page style: no chapter in header; page number at footer center
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[L]{\nouppercase{\leftmark}}
-\fancyhead[R]{\thepage}
-\fancyfoot[C]{}
+% remove chapter titles from headers
+\fancyhead[L]{}
+\fancyhead[R]{}
+% put page number consistently at bottom center
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0pt}
 \setlength{\headheight}{14.5pt}
 
 \newif\ifinappendix
@@ -46,9 +50,17 @@
 \renewcommand{\appendix}{\origappendix\global\inappendixtrue}
 \makeatother
 
-\titleformat{\chapter}[display]{\bfseries\centering\large}{\MakeUppercase{\ifinappendix\appendixname\else\chaptername\fi\ \thechapter}}{1ex}{\Large\MakeUppercase}
-\titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{1em}{}
+% Use 12pt (document base size) for all headings/titles per examiner instruction
+\titleformat{\chapter}[display]{\bfseries\centering\normalsize}{\MakeUppercase{\ifinappendix\appendixname\else\chaptername\fi\ \thechapter}}{1ex}{\normalsize\MakeUppercase}
+\titleformat{\section}{\normalfont\normalsize\bfseries}{\thesection}{1em}{}
 \titlespacing*{\chapter}{0pt}{0pt}{1.5\baselineskip}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{1em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{1.5\baselineskip}
+
+% Remove dotted leaders (ellipsis) in table of contents, list of figures, and list of tables
+\makeatletter
+\renewcommand{\@dotsep}{10000}\relax
+\makeatother
 
 \lstset{
   language=Python,
